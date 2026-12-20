@@ -41,8 +41,13 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
    area loads flat.
    Elevation data often shows an overpass as a hill. Bridge roads (`bridge=*`) keep that height
    as their deck (or span straight between their ends over a dip), and the ground is cut down
-   along roads that cross under a bridge, so they pass beneath it. The car rides on the deck or
-   the road below, whichever is nearer its own height.
+   along roads that cross under a bridge, so they pass beneath it. Other roads over the cut
+   (bridge approaches, ramps) keep the original height, so they meet the bridge ends. Decks are
+   smoothed; bridges up to 240 m span straight between their ends, longer ones fill dips from the
+   ground on either side. Height grids reach 256 m past each piece and map data is fetched 80 m
+   past it, so neighbouring pieces build the same decks and cuts. The car rides on the deck or the
+   road below, whichever is nearer its own height, has rails on raised roads, and its height and
+   tilt are smoothed so bumps in the elevation data don't shake it.
    Each map piece draws only the roads, center lines and buildings inside its own square, on its
    own ground, so a road that runs on into the next piece is drawn there instead.
 

@@ -3,22 +3,40 @@
 //! Elevation data often shows an overpass as a hill: the embankments and sometimes the deck
 //! itself. Bridge roads keep that height (their deck), while the ground is cut down along the
 //! roads that pass underneath, so those roads run under the bridge instead of over the hill.
+//! Other roads near the cut (bridge approaches, ramps) keep the original ground's height, so
+//! they still meet the bridge ends instead of dipping into the cut.
 
 use crate::osm::{MapData, Road};
 use crate::terrain::Terrain;
 use bevy::math::Vec2;
 use std::collections::HashSet;
 
-/// Height of a bridge deck along its way, sampled every few meters.
+/// A road's own height along its way, sampled every 4 m: a bridge deck, or a road kept at the
+/// original ground's height where the ground under it was cut.
 pub struct Deck {
     pub pts: Vec<Vec2>,
     /// Distance along the way at each point.
     pub s: Vec<f32>,
-    /// Deck height at each point.
+    /// Road height at each point.
     pub h: Vec<f32>,
+    /// True for a bridge; false for a road kept above a cut.
+    pub bridge: bool,
+    /// Where the road sits above the ground (always, on a bridge).
+    pub raised: Vec<bool>,
 }
 
 impl Deck {
+    /// Whether the road is above the ground at a distance along the way.
+    pub fn raised_at(&self, s: f32) -> bool {
+        if self.bridge {
+            return true;
+        }
+        let k = self.s.partition_point(|&v| v <= s);
+        let a = k.saturating_sub(1).min(self.s.len() - 1);
+        let b = k.min(self.s.len() - 1);
+        self.raised[a] || self.raised[b]
+    }
+
     /// Deck height at a distance along the way.
     pub fn at_s(&self, s: f32) -> f32 {
         let n = self.s.len();
@@ -60,9 +78,15 @@ fn cumulative(pts: &[Vec2]) -> Vec<f32> {
     s
 }
 
+/// Longest bridge that spans straight between its ends. Its ends are then always inside every
+/// map piece's height grid that draws part of it (the grids reach 256 m past each piece), so
+/// neighbouring pieces build the same deck.
+const SPAN_MAX: f32 = 240.0;
+
 /// Decks for every bridge road (None for other roads, or when the map is flat). The deck follows
-/// the original ground where that is higher (the overpass hill in the elevation data), and
-/// otherwise spans straight between the bridge's two ends (over rivers and valleys).
+/// the original ground where that is higher (the overpass hill in the elevation data), and fills
+/// dips under it (rivers and valleys): straight between the ends on shorter bridges, and from the
+/// ground on either side within 120 m on longer ones. Then it's smoothed so the ride is even.
 pub fn decks(map: &MapData, terrain: Option<&Terrain>) -> Vec<Option<Deck>> {
     map.roads
         .iter()
@@ -73,17 +97,28 @@ pub fn decks(map: &MapData, terrain: Option<&Terrain>) -> Vec<Option<Deck>> {
             }
             let pts = densify(&r.pts, 4.0);
             let s = cumulative(&pts);
-            let total = *s.last().unwrap();
-            let (h0, h1) = (t.height(pts[0]), t.height(*pts.last().unwrap()));
-            let h = pts
-                .iter()
-                .zip(&s)
-                .map(|(p, &sv)| {
-                    let span = if total > 0.0 { h0 + (h1 - h0) * sv / total } else { h0 };
-                    span.max(t.height(*p))
+            let n = pts.len();
+            let total = s[n - 1];
+            let o: Vec<f32> = pts.iter().map(|p| t.height(*p)).collect();
+            let span = total <= SPAN_MAX && t.contains(pts[0]) && t.contains(pts[n - 1]);
+            let mut fill = o.clone();
+            for i in 0..n {
+                let mut best = o[i];
+                for d in 1..=i.min(n - 1 - i).min(30) {
+                    best = best.max((o[i - d] + o[i + d]) * 0.5);
+                }
+                if span && total > 0.0 {
+                    best = best.max(o[0] + (o[n - 1] - o[0]) * s[i] / total);
+                }
+                fill[i] = best;
+            }
+            let h = (0..n)
+                .map(|i| {
+                    let k = i.min(n - 1 - i).min(3);
+                    fill[i - k..=i + k].iter().sum::<f32>() / (2 * k + 1) as f32
                 })
                 .collect();
-            Some(Deck { pts, s, h })
+            Some(Deck { pts, s, h, bridge: true, raised: vec![true; n] })
         })
         .collect()
 }
@@ -172,8 +207,12 @@ fn crossings(map: &MapData, decks: &[Option<Deck>]) -> Vec<Crossing> {
 
 /// Cuts the ground down along roads that pass under bridges, so they run under the deck rather
 /// than over the hill the elevation data shows there. Returns how many crossings were found.
-pub fn carve(map: &MapData, decks: &[Option<Deck>], terrain: &mut Terrain) -> usize {
+pub fn carve(map: &MapData, decks: &[Option<Deck>], terrain: &mut Terrain) -> (usize, Vec<bool>) {
     let list = crossings(map, decks);
+    let mut under = vec![false; map.roads.len()];
+    for c in &list {
+        under[c.road] = true;
+    }
     // Work out every cut on the untouched ground first, then apply them (each only lowers).
     let mut cuts: Vec<(Vec2, Vec2, f32, f32, f32)> = Vec::new();
     for c in &list {
@@ -204,5 +243,55 @@ pub fn carve(map: &MapData, decks: &[Option<Deck>], terrain: &mut Terrain) -> us
     for (a, b, ta, tb, half) in cuts {
         terrain.lower_along(a, b, ta, tb, half + 12.0, half + 22.0);
     }
-    list.len()
+    (list.len(), under)
+}
+
+/// Keeps every road that doesn't pass under a bridge at the original ground's height where the
+/// cut lowered the ground under it, so bridge approaches and ramps stay level with the bridge
+/// ends. Where such a road meets a road that passes under, it eases down to that road over 30 m.
+pub fn keep_heights(map: &MapData, decks: &mut [Option<Deck>], under: &[bool], orig: &Terrain, cut: &Terrain) {
+    let mut joints: HashSet<i64> = HashSet::new();
+    for (r, &u) in map.roads.iter().zip(under) {
+        if u {
+            joints.extend(r.node_ids.iter().copied());
+        }
+    }
+    for (ri, r) in map.roads.iter().enumerate() {
+        if r.bridge || under[ri] || decks[ri].is_some() {
+            continue;
+        }
+        let pts = densify(&r.pts, 4.0);
+        let diff: Vec<f32> = pts.iter().map(|p| orig.height(*p) - cut.height(*p)).collect();
+        if !diff.iter().any(|&d| d > 0.05) {
+            continue;
+        }
+        let near: Vec<Vec2> = r.node_ids.iter().zip(&r.pts).filter(|(id, _)| joints.contains(id)).map(|(_, p)| *p).collect();
+        let mut h = Vec::with_capacity(pts.len());
+        let mut raised = Vec::with_capacity(pts.len());
+        for (p, d) in pts.iter().zip(&diff) {
+            let w = near.iter().map(|j| (j.distance(*p) / 30.0).min(1.0)).fold(1.0f32, f32::min);
+            let lift = d.max(0.0) * w;
+            h.push(cut.height(*p) + lift);
+            raised.push(lift > 0.05);
+        }
+        let s = cumulative(&pts);
+        decks[ri] = Some(Deck { pts, s, h, bridge: false, raised });
+    }
+}
+
+/// Everything above, in order: bridge decks from the original ground, the cuts under them, then
+/// nearby roads kept at their original height. Returns the road heights (by road) and how many
+/// places a road passes under a bridge.
+pub fn shape(map: &MapData, terrain: &mut Option<Terrain>) -> (Vec<Option<Deck>>, usize) {
+    let mut decks = decks(map, terrain.as_ref());
+    let Some(t) = terrain.as_mut() else { return (decks, 0) };
+    if decks.iter().all(|d| d.is_none()) {
+        return (decks, 0);
+    }
+    let orig = t.clone();
+    let (count, under) = carve(map, &decks, t);
+    if count > 0 {
+        keep_heights(map, &mut decks, &under, &orig, t);
+    }
+    (decks, count)
 }

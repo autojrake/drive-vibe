@@ -102,7 +102,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 <div id="loader">
   <div>
     <h1>Drive Vibe</h1>
-    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v12</span></p>
+    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v13</span></p>
     <div id="prog"><div id="progbar"></div></div>
     <div id="progtxt">Loading the game…</div>
   </div>
@@ -125,7 +125,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
       <button class="btn" id="samplebtn" type="button">Home map</button>
       <button class="btn" id="srvbtn" type="button" aria-expanded="false" aria-controls="srvpanel">Servers</button>
       <button class="btn" id="hidebtn" type="button" aria-expanded="true">Hide</button>
-      <span class="ver" title="Drive Vibe version">v12</span>
+      <span class="ver" title="Drive Vibe version">v13</span>
       <input id="file" type="file" accept=".osm,.xml,.json,application/json,text/xml" hidden>
     </div>
     <fieldset id="srvpanel" hidden>
@@ -166,7 +166,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 </div>
 
 <script type="module">
-import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=12";
+import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=13";
 
 const $ = (id) => document.getElementById(id);
 const msg = (html) => { $("msg").innerHTML = html; };
@@ -465,7 +465,10 @@ const terrainCache = new Map();
 // cells that drop out of range are taken off the queue straight away. Cells more than two away are
 // unloaded to save memory. Ground heights use one shared 8 m lattice, so hills line up exactly
 // where cells meet.
-const STEP = 8, MARGIN = 128, KEEP = 2, REACH = 400;
+// MARGIN: the height grid reaches 256 m past each cell, so bridge decks build the same in
+// neighbouring cells. FETCH_PAD: map data is fetched 80 m past each cell, so a bridge just over
+// the edge still cuts the ground under a road on this side.
+const STEP = 8, MARGIN = 256, KEEP = 2, REACH = 400, FETCH_PAD = 80;
 let world = null, gen = 0;
 function stopStreaming() { world = null; gen++; bgStatus(); }
 function bgStatus() {
@@ -499,8 +502,8 @@ async function cellTerrain(w, cx, cy) {
 // Recently loaded pieces are kept, so driving back doesn't download them again.
 const pieceCache = new Map();
 async function loadCell(w, cx, cy, onBytes, onWait) {
-  const b = cellBox(w, cx, cy, 0);
-  const key = [w.lat0, w.lon0, w.size, cx, cy].join(",");
+  const b = cellBox(w, cx, cy, FETCH_PAD);
+  const key = [w.lat0, w.lon0, w.size, cx, cy, FETCH_PAD].join(",");
   const terrainJob = cellTerrain(w, cx, cy).catch((e) => { console.warn("no terrain", e); return null; });
   let doc = pieceCache.get(key), err;
   if (!doc) {
@@ -779,7 +782,7 @@ let bundled;
 async function bundledSample() {
   if (bundled !== undefined) return bundled;
   try {
-    const res = await fetch("./sample.json?v=12");
+    const res = await fetch("./sample.json?v=13");
     if (!res.ok) throw 0;
     const text = await res.text();
     const head = JSON.parse(text.slice(0, text.indexOf(',"elements"')) + "}");
@@ -787,7 +790,7 @@ async function bundledSample() {
     const tr = head.terrain;
     if (tr) {
       try {
-        const r = await fetch("./" + tr.file + "?v=12");
+        const r = await fetch("./" + tr.file + "?v=13");
         if (!r.ok) throw 0;
         const bin = atob((await r.json()).data);
         const bytes = new Uint8Array(bin.length);
@@ -830,7 +833,7 @@ async function boot() {
     return;
   }
   try {
-    const res = await fetch("./drive_vibe_bg.wasm?v=12");
+    const res = await fetch("./drive_vibe_bg.wasm?v=13");
     if (!res.ok) throw new Error(`game file answered ${res.status}`);
     const total = +res.headers.get("content-length") || 0;
     const reader = res.body.getReader(); const parts = []; let got = 0;

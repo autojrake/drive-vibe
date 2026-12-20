@@ -172,11 +172,14 @@ pub fn build(map: &MapData, terrain: Option<&Terrain>, decks: &[Option<Deck>], l
     let step = if terrain.is_some() { 4.0 } else { 1.0e9 };
     for (ri, r) in map.roads.iter().enumerate() {
         let deck = decks.get(ri).and_then(|d| d.as_ref());
-        let lift = road_lift(r.class, terrain.is_some()) + if deck.is_some() { 0.05 } else { 0.0 };
+        let on_bridge = deck.is_some_and(|d| d.bridge);
+        let lift = road_lift(r.class, terrain.is_some()) + if on_bridge { 0.05 } else { 0.0 };
         let col = r.class.color();
         let half = r.width * 0.5;
         // Height of the road surface at a point, `s` meters along the way.
-        let surface = |p: Vec2, s: f32| deck.map_or_else(|| ground(p), |d| d.at_s(s));
+        // (Bridges, and roads kept above a cut, have their own heights; others follow the ground.)
+        let raised = |s: f32| deck.filter(|d| d.raised_at(s));
+        let surface = |p: Vec2, s: f32| raised(s).map_or_else(|| ground(p), |d| d.at_s(s));
         let pts = densify(&r.pts, step);
         let mut along = Vec::with_capacity(pts.len());
         let mut acc = 0.0;
@@ -194,13 +197,14 @@ pub fn build(map: &MapData, terrain: Option<&Terrain>, decks: &[Option<Deck>], l
             let (l1, r1) = (off[i].0.lerp(off[i + 1].0, t1), off[i].1.lerp(off[i + 1].1, t1));
             let s0 = along[i] + (along[i + 1] - along[i]) * t0;
             let s1 = along[i] + (along[i + 1] - along[i]) * t1;
-            if let Some(d) = deck {
-                // Flat across the deck, with a slab edge below it.
+            if let Some(d) = raised(s0).or(raised(s1)) {
+                // Flat across, with a slab edge below it (deeper on a road kept above a cut).
                 let (y0, y1) = (d.at_s(s0) + lift, d.at_s(s1) + lift);
+                let depth = if d.bridge { 0.9 } else { 3.0 };
                 let v = |p: Vec2, y: f32| Vec3::new(p.x, y, p.y);
                 roads.quad(v(l0, y0), v(r0, y0), v(l1, y1), v(r1, y1), col);
-                roads.quad(v(l0, y0), v(l0, y0 - 0.9), v(l1, y1), v(l1, y1 - 0.9), side);
-                roads.quad(v(r0, y0 - 0.9), v(r0, y0), v(r1, y1 - 0.9), v(r1, y1), side);
+                roads.quad(v(l0, y0), v(l0, y0 - depth), v(l1, y1), v(l1, y1 - depth), side);
+                roads.quad(v(r0, y0 - depth), v(r0, y0), v(r1, y1 - depth), v(r1, y1), side);
             } else {
                 let at = |p: Vec2| Vec3::new(p.x, ground(p) + lift, p.y);
                 roads.quad(at(l0), at(r0), at(l1), at(r1), col);
@@ -218,7 +222,7 @@ pub fn build(map: &MapData, terrain: Option<&Terrain>, decks: &[Option<Deck>], l
             let end = k == 0 || k + 1 == r.pts.len();
             let shared = r.node_ids.get(k).and_then(|id| map.node_use.get(id)).copied().unwrap_or(0) > 1;
             if end || shared {
-                match deck {
+                match raised(s_at_vertex) {
                     Some(d) => {
                         let h = d.at_s(s_at_vertex);
                         roads.disc(*p, half * 1.02, &|_| h, lift - 0.001, col);

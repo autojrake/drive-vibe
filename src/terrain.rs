@@ -45,6 +45,13 @@ impl Terrain {
         })
     }
 
+    /// Whether p lies inside the grid (heights there are real, not clamped edge values).
+    pub fn contains(&self, p: Vec2) -> bool {
+        let fx = (p.x - self.x0) / self.dx;
+        let fz = (p.y - self.z0) / self.dz;
+        fx >= 0.0 && fz >= 0.0 && fx <= (self.w - 1) as f32 && fz <= (self.h - 1) as f32
+    }
+
     pub fn min(&self) -> f32 {
         self.heights.iter().copied().fold(f32::MAX, f32::min)
     }

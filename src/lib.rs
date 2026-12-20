@@ -175,6 +175,9 @@ struct Car {
     speed: f32,
     steer: f32,
     on_road: bool,
+    /// Smoothed tilt, so small bumps in the elevation data don't shake the car.
+    pitch: f32,
+    roll: f32,
 }
 
 #[derive(Component)]
@@ -274,6 +277,23 @@ impl World2d {
         }
         best
     }
+    /// Direction of the raised road (bridge or road above a cut) the car is on, if any.
+    fn deck_dir(&self, p: Vec2, y: f32) -> Option<Vec2> {
+        let c = self.cell_at(p)?;
+        let list = c.deck_grid.get(&bucket(p))?;
+        let mut best: Option<(f32, Vec2)> = None;
+        for &i in list {
+            let (a, b, ha, hb, half) = c.decks[i as usize];
+            let ab = b - a;
+            let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            let off = (a + ab * t).distance(p);
+            let dy = (ha + (hb - ha) * t - y).abs();
+            if off <= half + 3.0 && dy < 1.0 && best.is_none_or(|(o, _)| off < o) {
+                best = Some((off, ab.normalize_or_zero()));
+            }
+        }
+        best.map(|(_, d)| d)
+    }
     fn inside_building(&self, p: Vec2) -> bool {
         let Some(c) = self.cell_at(p) else { return false };
         let Some(list) = c.building_grid.get(&bucket(p)) else { return false };
@@ -340,10 +360,7 @@ fn handle_requests(
                 let mut terrain = terrain.and_then(|d| terrain::Terrain::new(d, &proj));
                 // Bridge decks keep the original ground's height; then the ground is cut down
                 // along roads that pass under bridges.
-                let decks = bridge::decks(&map, terrain.as_ref());
-                if let Some(t) = terrain.as_mut() {
-                    bridge::carve(&map, &decks, t);
-                }
+                let (decks, _) = bridge::shape(&map, &mut terrain);
                 let size = world2d.size;
                 let centre = Vec2::new(cx as f32 * size, cy as f32 * size);
                 let (core_lo, core_hi) = (centre - Vec2::splat(size * 0.5), centre + Vec2::splat(size * 0.5));
@@ -417,6 +434,9 @@ fn handle_requests(
                 for d in decks.iter().zip(&map.roads).filter_map(|(d, r)| d.as_ref().map(|d| (d, r.width * 0.5))) {
                     let (deck, half) = d;
                     for k in 0..deck.pts.len().saturating_sub(1) {
+                        if !(deck.raised[k] || deck.raised[k + 1]) {
+                            continue;
+                        }
                         let (a, b) = (deck.pts[k], deck.pts[k + 1]);
                         let i = cell.decks.len() as u32;
                         cell.decks.push((a, b, deck.h[k], deck.h[k + 1], half));
@@ -496,7 +516,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
 
     commands
         .spawn((
-            Car { heading: 0.0, speed: 0.0, steer: 0.0, on_road: true },
+            Car { heading: 0.0, speed: 0.0, steer: 0.0, on_road: true, pitch: 0.0, roll: 0.0 },
             Transform::default(),
             Visibility::default(),
         ))
@@ -525,6 +545,8 @@ fn place_car(w: &World2d, car: &mut Car, t: &mut Transform) {
     car.heading = heading;
     car.speed = 0.0;
     car.steer = 0.0;
+    car.pitch = 0.0;
+    car.roll = 0.0;
     t.translation = Vec3::new(p.x, w.ground(p), p.y);
     t.rotation = Quat::from_rotation_y(car.heading);
 }
@@ -584,15 +606,14 @@ pub fn check_map(json: String, lat: f64, lon: f64) -> String {
         Ok(map) => {
             let mut terrain = PENDING_TERRAIN.lock().unwrap().take()
                 .and_then(|d| terrain::Terrain::new(d, &osm::Projector::new(lat, lon)));
-            let decks = bridge::decks(&map, terrain.as_ref());
-            let under = terrain.as_mut().map_or(0, |t| bridge::carve(&map, &decks, t));
+            let (decks, under) = bridge::shape(&map, &mut terrain);
             let big = Vec2::splat(1.0e7);
             let m = mesh::build(&map, terrain.as_ref(), &decks, -big, big);
             let ground_tris = terrain.as_ref().map_or(0, |t| t.mesh(&map, -big, big).idx.len() / 3);
             format!(
                 "ground_tris={ground_tris} roads={} bridges={} under={under} buildings={} areas={} road_tris={} building_tris={} mark_tris={}",
                 map.roads.len(),
-                decks.iter().filter(|d| d.is_some()).count(),
+                decks.iter().filter(|d| d.as_ref().is_some_and(|d| d.bridge)).count(),
                 map.buildings.len(),
                 map.areas.len(),
                 m.roads.idx.len() / 3,
@@ -604,17 +625,35 @@ pub fn check_map(json: String, lat: f64, lon: f64) -> String {
     }
 }
 
-/// For tests: ground heights after bridge cuts, at `n` points from (x0, z0) to (x1, z1) in
-/// meters from lat/lon. Uses the terrain set just before.
+/// For tests: at `n` points from (x0, z0) to (x1, z1) in meters from lat/lon, the ground height
+/// after bridge cuts, then (n more values) the highest road drawn above the ground there, or the
+/// ground. Uses the terrain set just before.
 #[wasm_bindgen]
 pub fn probe_ground(json: String, lat: f64, lon: f64, x0: f32, z0: f32, x1: f32, z1: f32, n: u32) -> Vec<f32> {
     let Ok(map) = osm::parse(&json, lat, lon) else { return Vec::new() };
-    let Some(mut t) = PENDING_TERRAIN.lock().unwrap().take()
-        .and_then(|d| terrain::Terrain::new(d, &osm::Projector::new(lat, lon))) else { return Vec::new() };
-    let decks = bridge::decks(&map, Some(&t));
-    bridge::carve(&map, &decks, &mut t);
+    let mut terrain = PENDING_TERRAIN.lock().unwrap().take()
+        .and_then(|d| terrain::Terrain::new(d, &osm::Projector::new(lat, lon)));
+    let (decks, _) = bridge::shape(&map, &mut terrain);
+    let Some(t) = terrain else { return Vec::new() };
     let (a, b) = (Vec2::new(x0, z0), Vec2::new(x1, z1));
-    (0..n).map(|k| t.height(a.lerp(b, k as f32 / (n.max(2) - 1) as f32))).collect()
+    let pts: Vec<Vec2> = (0..n).map(|k| a.lerp(b, k as f32 / (n.max(2) - 1) as f32)).collect();
+    let mut out: Vec<f32> = pts.iter().map(|p| t.height(*p)).collect();
+    out.extend(pts.iter().map(|&p| {
+            let mut y = t.height(p);
+            for (d, r) in decks.iter().zip(&map.roads) {
+                let Some(d) = d else { continue };
+                for i in 0..d.pts.len().saturating_sub(1) {
+                    let (u, v) = (d.pts[i], d.pts[i + 1]);
+                    let uv = v - u;
+                    let f = ((p - u).dot(uv) / uv.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                    if (u + uv * f).distance(p) <= r.width * 0.5 && (d.raised[i] || d.raised[i + 1]) {
+                        y = y.max(d.h[i] + (d.h[i + 1] - d.h[i]) * f);
+                    }
+                }
+            }
+            y
+    }));
+    out
 }
 
 fn drive_car(
@@ -702,15 +741,38 @@ fn drive_car(
 
     // Bump off buildings: check the centre and the end of the car that leads.
     // The edge of the loaded cells is a wall until the next cell arrives.
-    let blocked = world2d.loaded() && {
-        let lead = next + fwd * 2.0 * if v >= 0.0 { 1.0 } else { -1.0 };
-        world2d.inside_building(next) || world2d.inside_building(lead) || world2d.cell_at(lead).is_none()
+    let lead_sign = if v >= 0.0 { 1.0 } else { -1.0 };
+    let lead_of = move |q: Vec2| q + fwd * 2.0 * lead_sign;
+    let blocked = |q: Vec2| {
+        world2d.loaded() && {
+            let lead = lead_of(q);
+            world2d.inside_building(q) || world2d.inside_building(lead) || world2d.cell_at(lead).is_none()
+        }
     };
-    if blocked {
+    // Rails: on a bridge, or a road kept above a cut, the car can't drive off the side.
+    let raised = world2d.loaded() && y0 - world2d.ground(pos) > 1.0;
+    let drop = |q: Vec2| raised && (y0 - world2d.surface(q, y0) > 1.5 || y0 - world2d.surface(lead_of(q), y0) > 1.5);
+    let mut moved = next;
+    if !blocked(next) && drop(next) {
+        // Slide along the rail, turning to follow the road.
+        if let Some(dir) = world2d.deck_dir(pos, y0) {
+            let dir = if dir.dot(fwd) < 0.0 { -dir } else { dir };
+            let slide = pos + dir * (next - pos).dot(dir);
+            moved = if drop(slide) { pos } else { slide };
+            let want = f32::atan2(-dir.x, -dir.y) + if v < 0.0 { std::f32::consts::PI } else { 0.0 };
+            let diff = (want - car.heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            car.heading += diff * (8.0 * dt).min(1.0);
+            v -= v * 1.5 * dt;
+        } else {
+            moved = pos;
+            v = -v * 0.25;
+        }
+    }
+    if blocked(moved) {
         v = -v * 0.25;
     } else {
-        t.translation.x = next.x;
-        t.translation.z = next.y;
+        t.translation.x = moved.x;
+        t.translation.z = moved.y;
     }
     car.speed = v;
 
@@ -718,10 +780,15 @@ fn drive_car(
     let p = Vec2::new(t.translation.x, t.translation.z);
     let right = Vec2::new(car.heading.cos(), -car.heading.sin());
     let gy = world2d.surface(p, y0);
-    let pitch = f32::atan2(world2d.surface(p + fwd * 1.5, gy) - world2d.surface(p - fwd * 1.5, gy), 3.0);
-    let roll = f32::atan2(world2d.surface(p + right * 0.9, gy) - world2d.surface(p - right * 0.9, gy), 1.8);
-    t.translation.y = gy;
-    t.rotation = Quat::from_rotation_y(car.heading) * Quat::from_rotation_x(pitch) * Quat::from_rotation_z(roll);
+    // Wider samples than the wheels, then smoothed, so the car rides over bumps in the data.
+    let pitch = f32::atan2(world2d.surface(p + fwd * 2.5, gy) - world2d.surface(p - fwd * 2.5, gy), 5.0);
+    let roll = f32::atan2(world2d.surface(p + right * 1.2, gy) - world2d.surface(p - right * 1.2, gy), 2.4);
+    let k = (10.0 * dt).min(1.0);
+    car.pitch += (pitch.clamp(-0.6, 0.6) - car.pitch) * k;
+    car.roll += (roll.clamp(-0.4, 0.4) - car.roll) * k;
+    // Follow the surface closely but not instantly; jump straight there after a big change.
+    t.translation.y = if (gy - y0).abs() > 3.0 { gy } else { y0 + (gy - y0) * (25.0 * dt).min(1.0) };
+    t.rotation = Quat::from_rotation_y(car.heading) * Quat::from_rotation_x(car.pitch) * Quat::from_rotation_z(car.roll);
 
     for (w, mut wt) in &mut wheels {
         let yaw = if w.front { -car.steer } else { 0.0 };

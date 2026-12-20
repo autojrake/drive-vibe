@@ -90,8 +90,9 @@ export function load_map_at(json, lat, lon, start_lat, start_lon, heading_deg) {
 }
 
 /**
- * For tests: ground heights after bridge cuts, at `n` points from (x0, z0) to (x1, z1) in
- * meters from lat/lon. Uses the terrain set just before.
+ * For tests: at `n` points from (x0, z0) to (x1, z1) in meters from lat/lon, the ground height
+ * after bridge cuts, then (n more values) the highest road drawn above the ground there, or the
+ * ground. Uses the terrain set just before.
  * @param {string} json
  * @param {number} lat
  * @param {number} lon
