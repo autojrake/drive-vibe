@@ -24,9 +24,12 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
    tilts and slows or speeds up on slopes. `tools/dem_fetch.py` reads just the needed window of the
    USGS tile over HTTP (needs `pip install rasterio`), `tools/dem_pack.py` packs it as 16-bit
    centimetres, and `sample.json`'s `terrain` entry says where the grid sits.
-   Searched places and loaded map files are flat.
+   Searched places and loaded map files get ground heights at load time from the AWS Terrain Tiles
+   open dataset (Terrarium PNGs, worldwide, no key): about 5-10 m detail in the US, about 30 m in
+   most other places. If the tiles can't be reached (for example inside the Claude preview), the
+   area loads flat.
 
-Map data © OpenStreetMap contributors, ODbL. Elevation: USGS 3DEP. Both credits are shown in the game.
+Map data © OpenStreetMap contributors, ODbL. Elevation: USGS 3DEP for the home map, AWS Terrain Tiles (Mapzen/Tilezen sources) elsewhere. Credits are shown in the game.
 
 ## Build
 ```

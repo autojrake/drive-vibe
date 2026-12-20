@@ -71,6 +71,13 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 #progtxt{margin-top:10px;font-size:14px;color:var(--muted)}
 #loader.err #progtxt{color:#ffb3a8}
 
+#working{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:15;display:none;align-items:center;gap:14px;background:var(--panel);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:14px;padding:16px 20px;max-width:min(360px,86vw);box-shadow:0 10px 30px rgba(0,0,0,.35)}
+#working.on{display:flex}
+#spin{flex:none;width:34px;height:34px;border-radius:50%;border:4px solid rgba(255,255,255,.2);border-top-color:var(--accent);animation:spin .8s linear infinite}
+#worktxt{font-weight:600}
+#workstep{display:block;font-weight:400;font-size:13px;color:var(--muted);margin-top:2px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){#spin{animation-duration:2.4s}}
 @media (max-width:640px){
   #brand{display:none}
   #more .btn{font-size:13px}
@@ -113,6 +120,8 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
   </div>
 </div>
 
+<div id="working" role="status" aria-live="polite"><div id="spin"></div><div><span id="worktxt">Working…</span><span id="workstep"></span></div></div>
+
 <div id="hud">
   <div id="spd">0</div>
   <button id="unit" type="button" title="Switch units">MPH</button><br>
@@ -120,7 +129,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 </div>
 
 <div id="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows to drive · <kbd>Space</kbd> handbrake · <kbd>C</kbd> camera · <kbd>R</kbd> reset</div>
-<div id="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a><span id="usgs" hidden> · Elevation: <a href="https://www.usgs.gov/3d-elevation-program" target="_blank" rel="noopener">USGS 3DEP</a></span></div>
+<div id="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a><span id="elev" hidden> · Elevation: <a id="elevlink" href="https://www.usgs.gov/3d-elevation-program" target="_blank" rel="noopener">USGS 3DEP</a></span></div>
 
 <div id="touch">
   <div class="pad" id="steerpad">
@@ -142,6 +151,13 @@ import init, { run_game, load_map, load_map_at, set_terrain, clear_terrain, set_
 
 const $ = (id) => document.getElementById(id);
 const msg = (html) => { $("msg").innerHTML = html; };
+// Spinner card for longer jobs: work(title, step) shows it, work(null) hides it.
+function work(title, step = "") {
+  if (title == null) { $("working").classList.remove("on"); return; }
+  $("worktxt").textContent = title; $("workstep").textContent = step;
+  $("working").classList.add("on");
+}
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 // ---------- HUD callbacks from the game ----------
@@ -164,7 +180,8 @@ function sendMap(doc, lat, lon, start, terrain) {
     readyResolve = res;
     if (terrain) set_terrain(terrain.heights, terrain.w, terrain.h, terrain.south, terrain.west, terrain.north, terrain.east);
     else clear_terrain();
-    $("usgs").hidden = !terrain;
+    $("elev").hidden = !terrain;
+    if (terrain) { $("elevlink").textContent = terrain.credit || "USGS 3DEP"; $("elevlink").href = terrain.creditUrl || "https://www.usgs.gov/3d-elevation-program"; }
     const json = typeof doc === "string" ? doc : JSON.stringify(doc);
     if (start) load_map_at(json, lat, lon, start.lat, start.lon, start.heading);
     else load_map(json, lat, lon);
@@ -235,7 +252,7 @@ async function readJson(res) {
     const { done, value } = await reader.read();
     if (done) break;
     chunks.push(value); got += value.length;
-    msg(`Downloading map data… ${(got / 1e6).toFixed(1)} MB`);
+    $("workstep").textContent = `Downloading streets and buildings… ${(got / 1e6).toFixed(1)} MB`;
   }
   return JSON.parse(new TextDecoder().decode(await new Blob(chunks).arrayBuffer()));
 }
@@ -243,30 +260,104 @@ async function readJson(res) {
 const offlineHelp = `This page can't reach the map servers from here, which happens inside the Claude preview. ` +
   `You can still drive anywhere: on <a href="https://www.openstreetmap.org" target="_blank" rel="noopener">openstreetmap.org</a>, move to a spot, choose <b>Export</b>, then <b>Export</b> again to download <b>map.osm</b>. Come back and tap <b>Load map file</b>.`;
 
+// ---------- Ground heights for any place: AWS Terrain Tiles (Terrarium PNGs, open data) ----------
+// Worldwide; about 5-10 m detail in the US (USGS 3DEP), about 30 m in most other places (SRTM).
+const TILE_URL = (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
+const tileCache = new Map();
+async function terrainTile(z, x, y) {
+  const key = `${z}/${x}/${y}`;
+  if (!tileCache.has(key)) {
+    tileCache.set(key, (async () => {
+      const res = await fetch(TILE_URL(z, x, y));
+      if (!res.ok) throw new Error(`terrain tile answered ${res.status}`);
+      const bmp = await createImageBitmap(await res.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+      const c = document.createElement("canvas"); c.width = bmp.width; c.height = bmp.height;
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.drawImage(bmp, 0, 0);
+      const px = g.getImageData(0, 0, bmp.width, bmp.height).data;
+      const h = new Float32Array(256 * 256);
+      for (let i = 0; i < h.length; i++) h[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
+      return h;
+    })());
+    tileCache.get(key).catch(() => tileCache.delete(key));
+  }
+  return tileCache.get(key);
+}
+// Returns a grid of heights over [south, west, north, east] (corner points included).
+async function fetchTerrain(south, west, north, east) {
+  const latMid = (south + north) / 2;
+  const wM = (east - west) * 111320 * Math.cos(latMid * Math.PI / 180), hM = (north - south) * 111132;
+  if (!(wM > 50 && hM > 50) || wM > 20000 || hM > 20000) return null;
+  const tx = (lon, z) => (lon + 180) / 360 * 2 ** z;
+  const ty = (lat, z) => { const r = lat * Math.PI / 180; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z; };
+  let z = 14;
+  while (z > 10 && (Math.floor(tx(east, z)) - Math.floor(tx(west, z)) + 1) * (Math.floor(ty(south, z)) - Math.floor(ty(north, z)) + 1) > 36) z--;
+  const x0 = Math.floor(tx(west, z)), x1 = Math.floor(tx(east, z)), y0 = Math.floor(ty(north, z)), y1 = Math.floor(ty(south, z));
+  const tiles = new Map();
+  const jobs = [];
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) jobs.push(terrainTile(z, x, y).then((t) => tiles.set(`${x},${y}`, t)));
+  await Promise.all(jobs);
+  const px = (gx, gy) => {
+    const t = tiles.get(`${Math.floor(gx / 256)},${Math.floor(gy / 256)}`);
+    return t ? t[(gy & 255) * 256 + (gx & 255)] : 0;
+  };
+  const sample = (lat, lon) => {
+    const fx = tx(lon, z) * 256 - 0.5, fy = ty(lat, z) * 256 - 0.5;
+    const ix = Math.floor(fx), iy = Math.floor(fy), ax = fx - ix, ay = fy - iy;
+    const a = px(ix, iy) * (1 - ax) + px(ix + 1, iy) * ax, b = px(ix, iy + 1) * (1 - ax) + px(ix + 1, iy + 1) * ax;
+    return a * (1 - ay) + b * ay;
+  };
+  const w = Math.max(16, Math.min(480, Math.round(wM / 8) + 1)), h = Math.max(16, Math.min(480, Math.round(hM / 8) + 1));
+  const heights = new Float32Array(w * h);
+  let min = Infinity;
+  for (let j = 0; j < h; j++) {
+    const lat = north - (north - south) * j / (h - 1);
+    for (let i = 0; i < w; i++) {
+      // Sea floor shows as deep pits; keep it near sea level.
+      const v = Math.max(-10, sample(lat, west + (east - west) * i / (w - 1)));
+      heights[j * w + i] = v; if (v < min) min = v;
+    }
+  }
+  for (let k = 0; k < heights.length; k++) heights[k] -= min;
+  return { heights, w, h, south, west, north, east, credit: "Terrain Tiles (AWS Open Data)", creditUrl: "https://github.com/tilezen/joerd/blob/master/docs/attribution.md" };
+}
+function boxAround(lat, lon, r) {
+  const dLat = r / 111132, dLon = r / (111320 * Math.cos(lat * Math.PI / 180));
+  return [lat - dLat, lon - dLon, lat + dLat, lon + dLon];
+}
+const terrainOrFlat = (box) => fetchTerrain(...box).catch((e) => { console.warn("no terrain", e); return null; });
+const terrainCache = new Map();
+
 async function loadPlace(lat, lon, label) {
   if (busy) return;
   busy = true;
   const r = +$("size").value;
   const key = `${lat.toFixed(5)},${lon.toFixed(5)},${r}`;
   try {
-    msg(`Getting streets for <b>${esc(label)}</b>…`);
+    msg("");
+    work(`Loading ${label}`, "Downloading streets and buildings…");
+    if (!terrainCache.has(key)) terrainCache.set(key, terrainOrFlat(boxAround(lat, lon, r + 150)));
     let doc = cache.get(key);
     if (!doc) { doc = await fetchArea(lat, lon, r); cache.set(key, doc); }
-    msg(`Building <b>${esc(label)}</b>…`);
-    const out = await sendMap(doc, lat, lon);
-    msg(out.ok ? `Driving in <b>${esc(label)}</b>: ${esc(out.text)}.` : esc(out.text));
+    work(`Loading ${label}`, "Getting ground heights…");
+    const terrain = await terrainCache.get(key);
+    work(`Loading ${label}`, "Building roads and buildings…");
+    await nextFrame();
+    const out = await sendMap(doc, lat, lon, null, terrain);
+    msg(out.ok ? `Driving in <b>${esc(label)}</b>: ${esc(out.text)}${terrain ? "" : ", flat (no height data reached)"}.` : esc(out.text));
     if (out.ok) focusGame();
   } catch (e) {
     console.warn(e);
     msg(offlineHelp);
-  } finally { busy = false; }
+  } finally { busy = false; work(null); }
 }
 
 async function search(text) {
   $("results").style.display = "none";
   const m = text.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
   if (m) return loadPlace(+m[1], +m[2], `${(+m[1]).toFixed(4)}, ${(+m[2]).toFixed(4)}`);
-  msg(`Searching for <b>${esc(text)}</b>…`);
+  msg("");
+  work(`Finding ${text}`, "Searching places…");
   let list;
   try {
     const res = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=${encodeURIComponent(text)}`, { headers: { "Accept-Language": navigator.language || "en" } });
@@ -276,7 +367,7 @@ async function search(text) {
     console.warn(e);
     msg(offlineHelp);
     return;
-  }
+  } finally { work(null); }
   if (!list.length) { msg(`No places found for <b>${esc(text)}</b>. Try a city or street name.`); return; }
   if (list.length === 1) return loadPlace(+list[0].lat, +list[0].lon, list[0].display_name.split(",").slice(0, 2).join(","));
   $("results").innerHTML = list.map((p, i) => `<li><button type="button" data-i="${i}">${esc(p.display_name)}</button></li>`).join("");
@@ -298,19 +389,29 @@ $("file").addEventListener("change", async () => {
   if (!f || busy) return;
   busy = true;
   try {
-    msg(`Reading <b>${esc(f.name)}</b>…`);
+    msg("");
+    work(`Loading ${f.name}`, "Reading the map file…");
     const text = await f.text();
-    const { doc, lat, lon } = text.trimStart().startsWith("{") ? fromJson(text) : fromOsmXml(text);
-    msg(`Building <b>${esc(f.name)}</b>…`);
-    const out = await sendMap(doc, lat, lon);
-    msg(out.ok ? `Driving in <b>${esc(f.name)}</b>: ${esc(out.text)}.` : esc(out.text));
+    const { doc, lat, lon, box } = text.trimStart().startsWith("{") ? fromJson(text) : fromOsmXml(text);
+    work(`Loading ${f.name}`, "Getting ground heights…");
+    const pad = 150 / 111132, padLon = 150 / (111320 * Math.cos(lat * Math.PI / 180));
+    const terrain = await terrainOrFlat([box[0] - pad, box[1] - padLon, box[2] + pad, box[3] + padLon]);
+    work(`Loading ${f.name}`, "Building roads and buildings…");
+    await nextFrame();
+    const out = await sendMap(doc, lat, lon, null, terrain);
+    msg(out.ok ? `Driving in <b>${esc(f.name)}</b>: ${esc(out.text)}${terrain ? "" : ", flat (no height data reached)"}.` : esc(out.text));
     if (out.ok) focusGame();
   } catch (e) {
     console.warn(e);
     msg(`That file didn't work as map data (${esc(e.message)}). Use the <b>map.osm</b> file from openstreetmap.org's Export.`);
-  } finally { busy = false; }
+  } finally { busy = false; work(null); }
 });
 
+function extentOf(nodes) {
+  let s = 90, w = 180, n = -90, e = -180;
+  for (const p of nodes) { s = Math.min(s, p.lat); n = Math.max(n, p.lat); w = Math.min(w, p.lon); e = Math.max(e, p.lon); }
+  return [s, w, n, e];
+}
 function centerOf(nodes) {
   let la = 0, lo = 0, n = 0;
   for (const e of nodes) { la += e.lat; lo += e.lon; n++; }
@@ -320,8 +421,9 @@ function centerOf(nodes) {
 function fromJson(text) {
   const doc = JSON.parse(text);
   if (!Array.isArray(doc.elements)) throw new Error("expected OpenStreetMap JSON with an elements list");
-  const [lat, lon] = centerOf(doc.elements.filter((e) => e.type === "node" && e.lat != null));
-  return { doc, lat, lon };
+  const pts = doc.elements.filter((e) => e.type === "node" && e.lat != null);
+  const [lat, lon] = centerOf(pts);
+  return { doc, lat, lon, box: extentOf(pts) };
 }
 function fromOsmXml(text) {
   const xml = new DOMParser().parseFromString(text, "application/xml");
@@ -348,7 +450,8 @@ function fromOsmXml(text) {
   let lat, lon;
   if (b) { lat = (+b.getAttribute("minlat") + +b.getAttribute("maxlat")) / 2; lon = (+b.getAttribute("minlon") + +b.getAttribute("maxlon")) / 2; }
   else [lat, lon] = centerOf(nodes);
-  return { doc: { elements }, lat, lon };
+  const box = b ? [+b.getAttribute("minlat"), +b.getAttribute("minlon"), +b.getAttribute("maxlat"), +b.getAttribute("maxlon")] : extentOf(nodes);
+  return { doc: { elements }, lat, lon, box };
 }
 
 // ---------- A made-up sample town, so there's something to drive right away ----------
@@ -419,11 +522,16 @@ async function bundledSample() {
 }
 $("samplebtn").addEventListener("click", async () => {
   if (busy) return;
+  busy = true;
+  work("Loading the home map", "Building roads and buildings…");
+  await nextFrame();
+  try {
   const real = await bundledSample();
   const s = real || sampleTown();
   const out = await sendMap(s.doc, s.lat, s.lon, s.start, s.terrain);
   msg(!out.ok ? esc(out.text) : real ? `Driving in <b>${esc(real.label)}</b>.` : "Driving in a made-up sample town. Search a place or load a map file to drive somewhere real.");
   focusGame();
+  } finally { busy = false; work(null); }
 });
 $("game").addEventListener("pointerdown", () => focusGame());
 
