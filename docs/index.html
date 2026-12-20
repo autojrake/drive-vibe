@@ -203,6 +203,8 @@ function sendMap(doc, lat, lon, start, terrain) {
 // ---------- Touch controls ----------
 const isTouch = matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
 if (isTouch) document.body.classList.add("touch");
+// Phones start with small pieces: the first one arrives sooner.
+if (isTouch) $("size").value = "400";
 const held = { left: new Set(), right: new Set(), gas: new Set(), brake: new Set() };
 function pushTouch() {
   const steer = (held.right.size ? 1 : 0) - (held.left.size ? 1 : 0);
@@ -242,35 +244,44 @@ function bbox(lat, lon, r) {
   return [lat - dLat, lon - dLon, lat + dLat, lon + dLon].map((v) => v.toFixed(6)).join(",");
 }
 
-async function fetchArea(lat, lon, r) {
-  const d = r / 111132, e = r / (111320 * Math.cos(lat * Math.PI / 180));
-  return fetchBox(lat - d, lon - e, lat + d, lon + e);
-}
-async function fetchBox(south, west, north, east) {
+// One Overpass request. Only the road and building kinds the game draws,
+// and nodes without their tags ("skel"), which keeps the answer small. Returns the raw JSON text:
+// the game parses it, so the page doesn't parse it twice. `prefer` picks which server goes first,
+// so two requests at once go to different servers. Each server gets 20 seconds before the next.
+const HIGHWAYS = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|road|service|track|footway|path|cycleway|pedestrian|steps|bridleway";
+async function fetchBox(south, west, north, east, prefer = 0, onBytes) {
   const b = [south, west, north, east].map((v) => v.toFixed(6)).join(",");
-  const q = `[out:json][timeout:40];(way["highway"](${b});way["building"](${b});relation["building"](${b});way["natural"="water"](${b});relation["natural"="water"](${b});way["leisure"~"^(park|garden|pitch)$"](${b});way["landuse"~"^(grass|forest|meadow|recreation_ground|village_green|reservoir)$"](${b}););(._;>;);out body qt;`;
+  const q = `[out:json][timeout:25];(` +
+    `way["highway"~"^(${HIGHWAYS})(_link)?$"](${b});way["building"](${b});relation["building"](${b});` +
+    `way["natural"="water"](${b});relation["natural"="water"](${b});way["leisure"~"^(park|garden|pitch)$"](${b});` +
+    `way["landuse"~"^(grass|forest|meadow|recreation_ground|village_green|reservoir)$"](${b}););out body qt;>;out skel qt;`;
   let lastErr;
-  for (const url of OVERPASS) {
+  for (let k = 0; k < OVERPASS.length; k++) {
+    const url = OVERPASS[(prefer + k) % OVERPASS.length];
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
     try {
-      const res = await fetch(url, { method: "POST", body: new URLSearchParams({ data: q }) });
+      const res = await fetch(url, { method: "POST", body: new URLSearchParams({ data: q }), signal: ctl.signal });
       if (!res.ok) throw new Error(`map server answered ${res.status}`);
-      return await readJson(res);
-    } catch (e) { lastErr = e; }
+      const text = await readText(res, onBytes);
+      if (!text.trimStart().startsWith("{")) throw new Error("map server sent something other than map data");
+      return text;
+    } catch (e) { lastErr = e; } finally { clearTimeout(timer); }
   }
   throw lastErr;
 }
 
-async function readJson(res) {
+async function readText(res, onBytes) {
   const reader = res.body?.getReader?.();
-  if (!reader) return res.json();
+  if (!reader) return res.text();
   const chunks = []; let got = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     chunks.push(value); got += value.length;
-    $("workstep").textContent = `Downloading streets and buildings… ${(got / 1e6).toFixed(1)} MB`;
+    onBytes?.(got);
   }
-  return JSON.parse(new TextDecoder().decode(await new Blob(chunks).arrayBuffer()));
+  return new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
 }
 
 const offlineHelp = `This page can't reach the map servers from here, which happens inside the Claude preview. ` +
@@ -360,7 +371,7 @@ const STEP = 8, MARGIN = 128, KEEP = 2;
 let world = null, gen = 0;
 function stopStreaming() { world = null; gen++; bgStatus(); }
 function bgStatus() {
-  const n = world ? world.queue.length + (world.running ? 1 : 0) : 0;
+  const n = world ? world.queue.length + world.running : 0;
   $("bg").classList.toggle("on", n > 0);
   $("bgtxt").textContent = n ? `Loading nearby streets (${n} to go)` : "";
 }
@@ -387,22 +398,27 @@ async function cellTerrain(w, cx, cy) {
   for (let k = 0; k < heights.length; k++) heights[k] -= w.base;
   return { heights, w: nw, h: nh, south: b.south, west: b.west, north: b.north, east: b.east, ...TERRAIN_CREDIT };
 }
-async function loadCell(w, cx, cy) {
+// Recently loaded pieces are kept, so driving back doesn't download them again.
+const pieceCache = new Map();
+async function loadCell(w, cx, cy, prefer = 0, onBytes) {
   const b = cellBox(w, cx, cy, 0);
+  const key = [w.lat0, w.lon0, w.size, cx, cy].join(",");
   const terrainJob = cellTerrain(w, cx, cy).catch((e) => { console.warn("no terrain", e); return null; });
-  let doc, err;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try { doc = await fetchBox(b.south, b.west, b.north, b.east); break; }
-    catch (e) { err = e; await new Promise((r) => setTimeout(r, 2500 * (attempt + 1))); }
+  let doc = pieceCache.get(key), err;
+  for (let attempt = 0; !doc && attempt < 3; attempt++) {
+    try { doc = await fetchBox(b.south, b.west, b.north, b.east, prefer + attempt, onBytes); }
+    catch (e) { err = e; await new Promise((r) => setTimeout(r, 2000 * (attempt + 1))); }
   }
   if (!doc) throw err;
+  pieceCache.delete(key); pieceCache.set(key, doc);
+  while (pieceCache.size > 30) pieceCache.delete(pieceCache.keys().next().value);
   const terrain = await terrainJob;
   return { doc, terrain };
 }
 async function addLoadedCell(cx, cy, data) {
   passTerrain(data.terrain);
   const ready = waitReady();
-  add_cell(cx, cy, JSON.stringify(data.doc));
+  add_cell(cx, cy, typeof data.doc === "string" ? data.doc : JSON.stringify(data.doc));
   return ready;
 }
 function plan(cx, cy) {
@@ -418,9 +434,13 @@ function plan(cx, cy) {
   bgStatus();
   pump();
 }
-async function pump() {
-  const w = world; if (!w || w.running) return;
-  w.running = true;
+// Two pieces download at a time, one from each map server; the game builds them as they arrive.
+const WORKERS = 2;
+function pump() {
+  const w = world; if (!w) return;
+  while (w.running < WORKERS && w.queue.length) worker(w, w.running++);
+}
+async function worker(w, slot) {
   try {
     while (world === w && w.queue.length) {
       const [cx, cy] = w.queue.shift();
@@ -429,7 +449,7 @@ async function pump() {
       w.cells.set(key, "loading");
       bgStatus();
       try {
-        const data = await loadCell(w, cx, cy);
+        const data = await loadCell(w, cx, cy, slot);
         if (world !== w) return;
         if (!w.cells.has(key)) continue; // dropped while it loaded: the car is far away now
         await addLoadedCell(cx, cy, data);
@@ -440,7 +460,7 @@ async function pump() {
         if (world === w) { msg("Some nearby streets didn't load. They'll be tried again when you drive closer."); }
       }
     }
-  } finally { w.running = false; bgStatus(); }
+  } finally { w.running--; bgStatus(); }
 }
 window.driveCell = (cx, cy) => { if (world) plan(cx, cy); };
 
@@ -450,12 +470,12 @@ async function loadPlace(lat, lon, label) {
   stopStreaming();
   const size = +$("size").value;
   const phi = lat * Math.PI / 180;
-  const w = world = { lat0: lat, lon0: lon, size, kz: 111132.92 - 559.82 * Math.cos(2 * phi), kx: 111412.84 * Math.cos(phi), base: null, cells: new Map(), queue: [], running: false };
+  const w = world = { lat0: lat, lon0: lon, size, kz: 111132.92 - 559.82 * Math.cos(2 * phi), kx: 111412.84 * Math.cos(phi), base: null, cells: new Map(), queue: [], running: 0 };
   try {
     msg("");
     work(`Loading ${label}`, "Downloading streets, buildings and hills…");
     w.cells.set("0,0", "loading");
-    const data = await loadCell(w, 0, 0);
+    const data = await loadCell(w, 0, 0, 0, (got) => { $("workstep").textContent = `Downloading streets and buildings… ${(got / 1e6).toFixed(1)} MB`; });
     if (world !== w) return;
     work(`Loading ${label}`, "Building roads and buildings…");
     await nextFrame();
