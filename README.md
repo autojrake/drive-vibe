@@ -11,11 +11,11 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
 
 ## Getting a place
 1. **Search** (place name, or `lat, lon`): the map loads in square pieces (400, 560 or 800 m, picked
-   in the menu). The piece around the chosen spot loads first. After that, a piece loads only when
-   the point half a piece ahead of the car, in the direction it faces, falls inside it (so heading
-   diagonally at a corner loads the corner piece). When a download slot opens, the piece the car is
-   heading into goes first, and any other queued piece the car no longer faces is dropped when its
-   turn comes. Pieces more than two away are unloaded. The edge of what's loaded acts as a wall
+   in the menu). The piece around the chosen spot loads first, before any other.
+   After that, every piece that comes within 400 m of the car (the size of a small piece, measured
+   to the piece's nearest edge) is queued, and when a download slot opens the queued piece whose
+   centre is the smallest angle from the way the car points goes next. Pieces that drop out of
+   range before their turn are skipped. Pieces more than two away are unloaded. The edge of what's loaded acts as a wall
    until the next piece arrives. Map data comes from public Overpass servers, each of which can be
    switched on or off under **Servers** in the menu (saved in the browser; at least one stays on):
    overpass.private.coffee, VK Maps (maps.vk.com/osm/tools/overpass/api/interpreter) and

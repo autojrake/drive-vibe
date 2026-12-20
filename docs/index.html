@@ -102,7 +102,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 <div id="loader">
   <div>
     <h1>Drive Vibe</h1>
-    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v10</span></p>
+    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v11</span></p>
     <div id="prog"><div id="progbar"></div></div>
     <div id="progtxt">Loading the game…</div>
   </div>
@@ -125,7 +125,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
       <button class="btn" id="samplebtn" type="button">Home map</button>
       <button class="btn" id="srvbtn" type="button" aria-expanded="false" aria-controls="srvpanel">Servers</button>
       <button class="btn" id="hidebtn" type="button" aria-expanded="true">Hide</button>
-      <span class="ver" title="Drive Vibe version">v10</span>
+      <span class="ver" title="Drive Vibe version">v11</span>
       <input id="file" type="file" accept=".osm,.xml,.json,application/json,text/xml" hidden>
     </div>
     <fieldset id="srvpanel" hidden>
@@ -166,7 +166,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 </div>
 
 <script type="module">
-import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=10";
+import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=11";
 
 const $ = (id) => document.getElementById(id);
 const msg = (html) => { $("msg").innerHTML = html; };
@@ -459,13 +459,13 @@ const terrainCache = new Map();
 
 // ---------- Searched places load piece by piece ----------
 // The map is split into square pieces ("cells") centred on the chosen spot. The middle cell loads
-// first, and nothing else until the car heads for an edge: a cell is queued once the point half a
-// cell ahead of the car, along the way it faces, lands in it. That covers corners too: driving
-// diagonally at a corner reaches into the corner cell. When a download slot opens, the cell the car
-// is heading into now goes first; any other queued cell the car no longer faces is dropped when
-// its turn comes. Cells more than two away are dropped to save memory. Ground heights use one
-// shared 8 m lattice, so hills line up exactly where cells meet.
-const STEP = 8, MARGIN = 128, KEEP = 2;
+// first, before any other. After that, every cell that comes within 400 m of the car (the size of
+// a small piece), measured to the cell's nearest edge, is queued. When a download slot opens, the
+// queued cell whose centre is the smallest angle from the way the car points goes next. Queued
+// cells that have dropped out of range by their turn are skipped. Cells more than two away are
+// unloaded to save memory. Ground heights use one shared 8 m lattice, so hills line up exactly
+// where cells meet.
+const STEP = 8, MARGIN = 128, KEEP = 2, REACH = 400;
 let world = null, gen = 0;
 function stopStreaming() { world = null; gen++; bgStatus(); }
 function bgStatus() {
@@ -531,47 +531,42 @@ function plan(cx, cy) {
 }
 const cellOf = (w, x, z) => [Math.round(x / w.size), Math.round(z / w.size)];
 const same = (a, b) => a[0] === b[0] && a[1] === b[1];
-// The cell half a cell ahead of the car, if it isn't the car's own cell.
-function cellAhead(w) {
-  const p = w.pose; if (!p) return null;
-  const fx = -Math.sin(p.h), fz = -Math.cos(p.h), d = w.size / 2;
-  const here = cellOf(w, p.x, p.z), ahead = cellOf(w, p.x + fx * d, p.z + fz * d);
-  return same(here, ahead) ? null : ahead;
+// Distance from the car to the nearest edge of a cell (0 inside it).
+function distToCell(w, c) {
+  const p = w.pose, h = w.size / 2;
+  const dx = Math.max(Math.abs(p.x - c[0] * w.size) - h, 0), dz = Math.max(Math.abs(p.z - c[1] * w.size) - h, 0);
+  return Math.hypot(dx, dz);
 }
-// Whether the line ahead of the car, out to one cell, passes through this cell.
-function facing(w, cell) {
-  const p = w.pose; if (!p) return true;
-  const fx = -Math.sin(p.h), fz = -Math.cos(p.h);
-  for (let k = 1; k <= 8; k++) {
-    const d = w.size * k / 8;
-    if (same(cellOf(w, p.x + fx * d, p.z + fz * d), cell)) return true;
-  }
-  return false;
+// Angle between the way the car points and the direction to a cell's centre (0 to pi).
+function angleTo(w, c) {
+  const p = w.pose;
+  const vx = c[0] * w.size - p.x, vz = c[1] * w.size - p.z;
+  if (Math.hypot(vx, vz) < 1) return 0;
+  const a = Math.atan2(-vx, -vz) - p.h; // same angle convention as the car's heading
+  return Math.abs(Math.atan2(Math.sin(a), Math.cos(a)));
 }
-// Picks the next cell to download: the one ahead of the car first, then the queue in order,
-// dropping cells the car no longer faces.
+// Picks the next cell to download: the queued cell nearest the car's heading, skipping any that
+// are already loaded or have dropped out of range.
 function nextCell(w) {
-  const ahead = cellAhead(w);
-  if (ahead) {
-    const i = w.queue.findIndex((c) => same(c, ahead));
-    if (i >= 0) return w.queue.splice(i, 1)[0];
+  if (w.pose) w.queue = w.queue.filter((c) => !w.cells.has(`${c[0]},${c[1]}`) && distToCell(w, c) < REACH);
+  if (!w.queue.length) return null;
+  let best = 0;
+  if (w.pose) {
+    for (let i = 1; i < w.queue.length; i++) if (angleTo(w, w.queue[i]) < angleTo(w, w.queue[best])) best = i;
   }
-  while (w.queue.length) {
-    const c = w.queue.shift();
-    if (facing(w, c)) return c;
-  }
-  return null;
+  return w.queue.splice(best, 1)[0];
 }
 window.drivePose = (x, z, h) => {
   const w = world; if (!w) return;
   w.pose = { x, z, h };
-  const ahead = cellAhead(w);
-  if (!ahead) return;
-  const key = `${ahead[0]},${ahead[1]}`;
-  if (w.cells.has(key) || w.queue.some((c) => same(c, ahead))) return;
-  w.queue.push(ahead);
-  bgStatus();
-  pump();
+  const here = cellOf(w, x, z);
+  let added = false;
+  for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+    const c = [here[0] + dx, here[1] + dy];
+    if (w.cells.has(`${c[0]},${c[1]}`) || w.queue.some((q) => same(q, c))) continue;
+    if (distToCell(w, c) < REACH) { w.queue.push(c); added = true; }
+  }
+  if (added) { bgStatus(); pump(); }
 };
 // One piece downloads at a time per map server; the game builds each as it arrives.
 function pump() {
@@ -781,7 +776,7 @@ let bundled;
 async function bundledSample() {
   if (bundled !== undefined) return bundled;
   try {
-    const res = await fetch("./sample.json?v=10");
+    const res = await fetch("./sample.json?v=11");
     if (!res.ok) throw 0;
     const text = await res.text();
     const head = JSON.parse(text.slice(0, text.indexOf(',"elements"')) + "}");
@@ -789,7 +784,7 @@ async function bundledSample() {
     const tr = head.terrain;
     if (tr) {
       try {
-        const r = await fetch("./" + tr.file + "?v=10");
+        const r = await fetch("./" + tr.file + "?v=11");
         if (!r.ok) throw 0;
         const bin = atob((await r.json()).data);
         const bytes = new Uint8Array(bin.length);
@@ -832,7 +827,7 @@ async function boot() {
     return;
   }
   try {
-    const res = await fetch("./drive_vibe_bg.wasm?v=10");
+    const res = await fetch("./drive_vibe_bg.wasm?v=11");
     if (!res.ok) throw new Error(`game file answered ${res.status}`);
     const total = +res.headers.get("content-length") || 0;
     const reader = res.body.getReader(); const parts = []; let got = 0;
