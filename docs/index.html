@@ -543,6 +543,11 @@ hot?.ready?.((d) => { if (d?.q) $("q").value = d.q; });
 // ---------- Boot ----------
 async function boot() {
   const bar = $("progbar"), txt = $("progtxt");
+  if (!document.createElement("canvas").getContext("webgl2")) {
+    $("loader").classList.add("err");
+    txt.textContent = "This browser has 3D graphics (WebGL2) turned off or unavailable, so the game can't run here. Try an up-to-date Chrome, Edge, Firefox or Safari.";
+    return;
+  }
   try {
     const res = await fetch("./drive_vibe_bg.wasm");
     if (!res.ok) throw new Error(`game file answered ${res.status}`);
