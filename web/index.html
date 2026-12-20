@@ -235,13 +235,12 @@ $("hidebtn").addEventListener("click", () => {
 function focusGame() { if (!isTouch) $("game").focus(); }
 
 // ---------- Map data ----------
-// Public Overpass servers. Each gives one visitor only a couple of query "slots", and answers
-// 429 (too many requests) or 504 (busy) when they're used up. So the game sends at most one
-// request at a time to each server, and rests a server for a while after it says it's busy.
+// Map data comes from the private.coffee public Overpass server. A public Overpass server gives
+// one visitor only a couple of query "slots", and answers 429 (too many requests) or 504 (busy)
+// when they're used up. So the game sends one request at a time, and rests the server for a
+// while after it says it's busy. More servers can be added to this list.
 const SERVERS = [
-  "https://overpass-api.de/api/interpreter",
   "https://overpass.private.coffee/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
 ].map((url) => ({ url, busy: false, until: 0, strikes: 0 }));
 let serverWait = false; // true while every server is resting
 function setServerWait(v) { if (serverWait !== v) { serverWait = v; bgStatus(); } }
@@ -419,7 +418,7 @@ function stopStreaming() { world = null; gen++; bgStatus(); }
 function bgStatus() {
   const n = world ? world.queue.length + world.running : 0;
   $("bg").classList.toggle("on", n > 0);
-  $("bgtxt").textContent = !n ? "" : serverWait ? `Map servers busy, waiting to load nearby streets (${n} to go)` : `Loading nearby streets (${n} to go)`;
+  $("bgtxt").textContent = !n ? "" : serverWait ? `Map server busy, waiting to load nearby streets (${n} to go)` : `Loading nearby streets (${n} to go)`;
 }
 function cellBox(w, cx, cy, extra) {
   // Same projection as the game: x east, z south, meters from the world's centre.
@@ -521,7 +520,7 @@ window.drivePose = (x, z, h) => {
   bgStatus();
   pump();
 };
-// Two pieces download at a time, one from each map server; the game builds them as they arrive.
+// One piece downloads at a time per map server; the game builds each as it arrives.
 const WORKERS = SERVERS.length;
 function pump() {
   const w = world; if (!w) return;
@@ -566,7 +565,7 @@ async function loadPlace(lat, lon, label) {
     w.cells.set("0,0", "loading");
     const data = await loadCell(w, 0, 0,
       (got) => { $("workstep").textContent = `Downloading streets and buildings… ${(got / 1e6).toFixed(1)} MB`; },
-      (waiting) => { $("workstep").textContent = waiting ? "The map servers are busy. Waiting for a free one…" : "Downloading streets, buildings and hills…"; });
+      (waiting) => { $("workstep").textContent = waiting ? "The map server is busy. Waiting a moment…" : "Downloading streets, buildings and hills…"; });
     if (world !== w) return;
     work(`Loading ${label}`, "Building roads and buildings…");
     await nextFrame();
