@@ -1,0 +1,45 @@
+# Drive Vibe
+
+Drive the real streets of any place. Roads, lane lines, parks, water and simple block
+buildings are generated from OpenStreetMap data. Built with Bevy 0.16 (MIT/Apache-2.0, no
+revenue share) compiled to WebAssembly, rendering through WebGL2.
+
+## Play
+- Desktop: W/A/S/D or arrows, Space handbrake, C camera (chase / hood / overhead), R reset.
+- Phone: on-screen steer buttons (left), GAS/BRAKE (right), VIEW and RESET.
+- Tap MPH under the speed to switch to km/h.
+
+## Getting a place
+1. **Search** (place name, or `lat, lon`): uses Nominatim for search and the Overpass API for
+   map data. Works wherever the page is hosted on a normal website or a local server.
+   The Claude artifact preview blocks outside network requests, so search fails there.
+2. **Load map file**: on openstreetmap.org, move to an area, choose Export, then Export again to
+   download `map.osm`, and load it. Overpass JSON files work too. Works everywhere.
+3. **Home map**: `web/sample.json`, loaded at start (currently around Stones Crossing Rd,
+   car starting at 39.57716, -86.19738 facing east). Rebuild it from any openstreetmap.org
+   export with `node tools/osm2sample.mjs map.osm "Label" lat,lon,heading` (needs `npm i linkedom`).
+   Without that file the game falls back to a made-up grid town.
+   The home map also has real ground heights (`web/terrain.json`, USGS 3DEP 1/3 arc-second, about
+   10 m spacing, public domain): roads follow the hills, buildings sit on the ground, and the car
+   tilts and slows or speeds up on slopes. `tools/dem_fetch.py` reads just the needed window of the
+   USGS tile over HTTP (needs `pip install rasterio`), `tools/dem_pack.py` packs it as 16-bit
+   centimetres, and `sample.json`'s `terrain` entry says where the grid sits.
+   Searched places and loaded map files are flat.
+
+Map data © OpenStreetMap contributors, ODbL. Elevation: USGS 3DEP. Both credits are shown in the game.
+
+## Build
+```
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+./build.sh            # writes dist/ (wasm-opt from binaryen is optional but cuts size ~65%)
+npx http-server dist  # then open http://localhost:8080
+```
+
+## Layout
+- `src/osm.rs`: parses Overpass-style JSON, projects lat/lon to meters, roads/buildings/areas.
+- `src/mesh.rs`: road strips with mitred joins and junction caps, dashed/solid center lines,
+  extruded buildings (height from `height` / `building:levels`, else a guess by type), earcut roofs.
+- `src/lib.rs`: Bevy app, JS bridge (`load_map`, `set_touch`, `reset_car`, `toggle_camera`,
+  `check_map`), arcade car physics, building bumps, grass slowdown, chase camera.
+- `web/index.html`: UI, search, .osm XML import, touch controls, sample town, loader.

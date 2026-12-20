@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Drive Vibe</title>
+<meta name="claude:search" content="A 3D driving game in the browser that builds real streets and simple block buildings from OpenStreetMap data. Pick a place, then drive a small red car around its roads with the keyboard or on-screen touch buttons. Like a lightweight open-world driving sandbox on a real map.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;700&family=Barlow:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--panel:rgba(16,20,26,.82);--ink:#f3f1ea;--muted:#b9c0c8;--accent:#ff4b3a;--line:rgba(255,255,255,.14)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:#9ec2e6;color:var(--ink);font:15px/1.45 Barlow,system-ui,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none}
+#game{position:fixed;inset:0;width:100%;height:100%;display:block;outline:none}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid #ffd34d;outline-offset:2px}
+
+#bar{position:fixed;top:max(10px,env(safe-area-inset-top));left:10px;right:10px;display:flex;gap:8px;align-items:flex-start;pointer-events:none;z-index:5}
+#bar>*{pointer-events:auto}
+#brand{background:var(--accent);color:#fff;font:700 20px/1 "Barlow Semi Condensed",sans-serif;padding:12px 14px;border-radius:12px;white-space:nowrap}
+#panel{background:var(--panel);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:12px;padding:8px;flex:1;max-width:560px}
+#searchrow{display:flex;gap:6px}
+#q{flex:1;min-height:44px;font-size:16px;padding:0 12px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.08);user-select:text;-webkit-user-select:text}
+#q::placeholder{color:#9aa3ad}
+.btn{min-height:44px;padding:0 14px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.1);font-weight:600}
+.btn.go{background:var(--accent);border-color:transparent;color:#fff}
+#more{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center}
+#more .btn{min-height:38px;font-size:14px;padding:0 11px}
+#size{min-height:38px;border-radius:9px;border:1px solid var(--line);background:#1c222a;padding:0 8px;font-size:14px}
+#results{list-style:none;margin:6px 0 0;padding:0;display:none;max-height:40vh;overflow:auto}
+#results li button{width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);padding:10px 6px;min-height:44px}
+#results li button:hover{background:rgba(255,255,255,.08)}
+#msg{margin:6px 2px 0;color:var(--muted);font-size:14px;min-height:0}
+#msg:empty{display:none}
+#msg b{color:var(--ink)}
+#msg a{color:#ffd34d}
+#hide{display:none}
+
+#hud{position:fixed;left:50%;transform:translateX(-50%);bottom:max(14px,env(safe-area-inset-bottom));text-align:center;pointer-events:none;z-index:4;text-shadow:0 2px 8px rgba(0,0,0,.45)}
+#spd{font:700 54px/1 "Barlow Semi Condensed",sans-serif}
+#unit{font:600 14px/1 Barlow,sans-serif;letter-spacing:.02em;opacity:.9;pointer-events:auto;background:none;border:0;padding:4px 8px}
+#offroad{display:inline-block;margin-top:4px;font-size:13px;font-weight:600;background:#6b8c3a;padding:2px 8px;border-radius:20px;visibility:hidden}
+
+#credit{position:fixed;right:8px;bottom:max(6px,env(safe-area-inset-bottom));font-size:12px;background:rgba(255,255,255,.75);color:#222;padding:2px 7px;border-radius:6px;z-index:4}
+#credit a{color:#222}
+#keys{position:fixed;left:10px;bottom:max(10px,env(safe-area-inset-bottom));font-size:13px;color:#14181d;background:rgba(255,255,255,.72);padding:6px 9px;border-radius:8px;z-index:4;line-height:1.5}
+#keys kbd{font:600 12px Barlow,sans-serif;background:#fff;border:1px solid #bbb;border-bottom-width:2px;border-radius:4px;padding:0 4px}
+
+#touch{display:none}
+body.touch #touch{display:block}
+body.touch #keys{display:none}
+.pad{position:fixed;bottom:max(18px,env(safe-area-inset-bottom));display:flex;gap:12px;z-index:6}
+#steerpad{left:14px}
+#pedals{right:14px;flex-direction:row-reverse;align-items:flex-end}
+.tb{width:78px;height:78px;border-radius:50%;border:2px solid rgba(255,255,255,.55);background:rgba(16,20,26,.55);color:#fff;font:700 15px "Barlow Semi Condensed",sans-serif;display:grid;place-items:center;touch-action:none}
+.tb svg{width:34px;height:34px;fill:#fff}
+.tb.on{background:rgba(255,75,58,.85);border-color:#fff}
+#gas{width:86px;height:110px;border-radius:22px}
+#brake{width:78px;height:78px;border-radius:22px}
+#tools{position:fixed;right:14px;bottom:calc(max(18px,env(safe-area-inset-bottom)) + 128px);display:flex;flex-direction:column;gap:10px;z-index:6}
+#tools .tb{width:54px;height:54px;font-size:12px}
+body.touch #credit{bottom:auto;top:calc(max(10px,env(safe-area-inset-top)) + 0px);right:10px;display:none}
+body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
+
+#loader{position:fixed;inset:0;display:grid;place-items:center;background:#18202a;z-index:20;text-align:center;padding:24px}
+#loader h1{font:700 44px/1.05 "Barlow Semi Condensed",sans-serif;margin:0 0 6px}
+#loader p{color:var(--muted);margin:0 0 18px}
+#prog{width:min(320px,80vw);height:8px;background:#2c3642;border-radius:6px;overflow:hidden;margin:0 auto}
+#progbar{height:100%;width:0;background:var(--accent);transition:width .15s}
+#progtxt{margin-top:10px;font-size:14px;color:var(--muted)}
+#loader.err #progtxt{color:#ffb3a8}
+
+@media (max-width:640px){
+  #brand{display:none}
+  #more .btn{font-size:13px}
+}
+@media (prefers-reduced-motion:reduce){#progbar{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="0" aria-label="Driving view"></canvas>
+
+<div id="loader">
+  <div>
+    <h1>Drive Vibe</h1>
+    <p>Real streets from OpenStreetMap, built in Bevy.</p>
+    <div id="prog"><div id="progbar"></div></div>
+    <div id="progtxt">Loading the game…</div>
+  </div>
+</div>
+
+<div id="bar">
+  <div id="brand">Drive Vibe</div>
+  <div id="panel">
+    <form id="searchrow">
+      <input id="q" type="search" placeholder="Search a place, or type lat, lon" autocomplete="off" enterkeyhint="search" aria-label="Place to drive">
+      <button class="btn go" type="submit">Go</button>
+    </form>
+    <div id="more">
+      <select id="size" aria-label="Area size">
+        <option value="400">Small area</option>
+        <option value="650" selected>Medium area</option>
+        <option value="900">Large area</option>
+      </select>
+      <button class="btn" id="filebtn" type="button">Load map file</button>
+      <button class="btn" id="samplebtn" type="button">Home map</button>
+      <button class="btn" id="hidebtn" type="button" aria-expanded="true">Hide</button>
+      <input id="file" type="file" accept=".osm,.xml,.json,application/json,text/xml" hidden>
+    </div>
+    <ul id="results"></ul>
+    <p id="msg"></p>
+  </div>
+</div>
+
+<div id="hud">
+  <div id="spd">0</div>
+  <button id="unit" type="button" title="Switch units">MPH</button><br>
+  <span id="offroad">Off road</span>
+</div>
+
+<div id="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows to drive · <kbd>Space</kbd> handbrake · <kbd>C</kbd> camera · <kbd>R</kbd> reset</div>
+<div id="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a><span id="usgs" hidden> · Elevation: <a href="https://www.usgs.gov/3d-elevation-program" target="_blank" rel="noopener">USGS 3DEP</a></span></div>
+
+<div id="touch">
+  <div class="pad" id="steerpad">
+    <button class="tb" id="left" type="button" aria-label="Steer left"><svg viewBox="0 0 24 24"><path d="M15.5 4 7 12l8.5 8 1.5-1.5L10 12l7-6.5z"/></svg></button>
+    <button class="tb" id="right" type="button" aria-label="Steer right"><svg viewBox="0 0 24 24"><path d="M8.5 4 7 5.5 14 12l-7 6.5L8.5 20 17 12z"/></svg></button>
+  </div>
+  <div class="pad" id="pedals">
+    <button class="tb" id="gas" type="button">GAS</button>
+    <button class="tb" id="brake" type="button">BRAKE</button>
+  </div>
+  <div id="tools">
+    <button class="tb" id="cambtn" type="button">VIEW</button>
+    <button class="tb" id="resetbtn" type="button">RESET</button>
+  </div>
+</div>
+
+<script type="module">
+import init, { run_game, load_map, load_map_at, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js";
+
+const $ = (id) => document.getElementById(id);
+const msg = (html) => { $("msg").innerHTML = html; };
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// ---------- HUD callbacks from the game ----------
+let metric = false, lastSpd = -1, lastRoad = true;
+try { metric = localStorage.getItem("dv-units") === "kmh"; } catch {}
+const setUnit = () => { $("unit").textContent = metric ? "KM/H" : "MPH"; lastSpd = -1; };
+setUnit();
+$("unit").addEventListener("click", () => { metric = !metric; setUnit(); try { localStorage.setItem("dv-units", metric ? "kmh" : "mph"); } catch {} });
+window.driveHud = (kmh, onRoad) => {
+  const v = Math.round(metric ? kmh : kmh * 0.621371);
+  if (v !== lastSpd) { $("spd").textContent = v; lastSpd = v; }
+  if (onRoad !== lastRoad) { $("offroad").style.visibility = onRoad ? "hidden" : "visible"; lastRoad = onRoad; }
+};
+let readyResolve = null;
+window.driveMapReady = (ok, text) => {
+  if (readyResolve) { readyResolve({ ok, text }); readyResolve = null; }
+};
+function sendMap(doc, lat, lon, start, terrain) {
+  return new Promise((res) => {
+    readyResolve = res;
+    if (terrain) set_terrain(terrain.heights, terrain.w, terrain.h, terrain.south, terrain.west, terrain.north, terrain.east);
+    else clear_terrain();
+    $("usgs").hidden = !terrain;
+    const json = typeof doc === "string" ? doc : JSON.stringify(doc);
+    if (start) load_map_at(json, lat, lon, start.lat, start.lon, start.heading);
+    else load_map(json, lat, lon);
+  });
+}
+
+// ---------- Touch controls ----------
+const isTouch = matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
+if (isTouch) document.body.classList.add("touch");
+const held = { left: new Set(), right: new Set(), gas: new Set(), brake: new Set() };
+function pushTouch() {
+  const steer = (held.right.size ? 1 : 0) - (held.left.size ? 1 : 0);
+  const thr = (held.gas.size ? 1 : 0) - (held.brake.size ? 1 : 0);
+  const active = Object.values(held).some((s) => s.size);
+  set_touch(thr, steer, active);
+}
+for (const k of Object.keys(held)) {
+  const el = $(k);
+  const down = (e) => { e.preventDefault(); el.setPointerCapture?.(e.pointerId); held[k].add(e.pointerId); el.classList.add("on"); pushTouch(); };
+  const up = (e) => { held[k].delete(e.pointerId); if (!held[k].size) el.classList.remove("on"); pushTouch(); };
+  el.addEventListener("pointerdown", down);
+  for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) el.addEventListener(t, up);
+  el.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+$("cambtn").addEventListener("click", () => toggle_camera());
+$("resetbtn").addEventListener("click", () => reset_car());
+
+// ---------- Panel ----------
+let hidden = false;
+$("hidebtn").addEventListener("click", () => {
+  hidden = !hidden;
+  for (const id of ["searchrow", "results", "msg"]) $(id).style.display = hidden ? "none" : "";
+  for (const id of ["size", "filebtn", "samplebtn"]) $(id).style.display = hidden ? "none" : "";
+  $("hidebtn").textContent = hidden ? "Find a place" : "Hide";
+  $("hidebtn").setAttribute("aria-expanded", String(!hidden));
+});
+function focusGame() { if (!isTouch) $("game").focus(); }
+
+// ---------- Map data ----------
+const OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
+const cache = new Map();
+let busy = false;
+
+function bbox(lat, lon, r) {
+  const dLat = r / 111132, dLon = r / (111320 * Math.cos(lat * Math.PI / 180));
+  return [lat - dLat, lon - dLon, lat + dLat, lon + dLon].map((v) => v.toFixed(6)).join(",");
+}
+
+async function fetchArea(lat, lon, r) {
+  const b = bbox(lat, lon, r);
+  const q = `[out:json][timeout:40];(way["highway"](${b});way["building"](${b});relation["building"](${b});way["natural"="water"](${b});relation["natural"="water"](${b});way["leisure"~"^(park|garden|pitch)$"](${b});way["landuse"~"^(grass|forest|meadow|recreation_ground|village_green|reservoir)$"](${b}););(._;>;);out body qt;`;
+  let lastErr;
+  for (const url of OVERPASS) {
+    try {
+      const res = await fetch(url, { method: "POST", body: new URLSearchParams({ data: q }) });
+      if (!res.ok) throw new Error(`map server answered ${res.status}`);
+      return await readJson(res);
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+async function readJson(res) {
+  const reader = res.body?.getReader?.();
+  if (!reader) return res.json();
+  const chunks = []; let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); got += value.length;
+    msg(`Downloading map data… ${(got / 1e6).toFixed(1)} MB`);
+  }
+  return JSON.parse(new TextDecoder().decode(await new Blob(chunks).arrayBuffer()));
+}
+
+const offlineHelp = `This page can't reach the map servers from here, which happens inside the Claude preview. ` +
+  `You can still drive anywhere: on <a href="https://www.openstreetmap.org" target="_blank" rel="noopener">openstreetmap.org</a>, move to a spot, choose <b>Export</b>, then <b>Export</b> again to download <b>map.osm</b>. Come back and tap <b>Load map file</b>.`;
+
+async function loadPlace(lat, lon, label) {
+  if (busy) return;
+  busy = true;
+  const r = +$("size").value;
+  const key = `${lat.toFixed(5)},${lon.toFixed(5)},${r}`;
+  try {
+    msg(`Getting streets for <b>${esc(label)}</b>…`);
+    let doc = cache.get(key);
+    if (!doc) { doc = await fetchArea(lat, lon, r); cache.set(key, doc); }
+    msg(`Building <b>${esc(label)}</b>…`);
+    const out = await sendMap(doc, lat, lon);
+    msg(out.ok ? `Driving in <b>${esc(label)}</b>: ${esc(out.text)}.` : esc(out.text));
+    if (out.ok) focusGame();
+  } catch (e) {
+    console.warn(e);
+    msg(offlineHelp);
+  } finally { busy = false; }
+}
+
+async function search(text) {
+  $("results").style.display = "none";
+  const m = text.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if (m) return loadPlace(+m[1], +m[2], `${(+m[1]).toFixed(4)}, ${(+m[2]).toFixed(4)}`);
+  msg(`Searching for <b>${esc(text)}</b>…`);
+  let list;
+  try {
+    const res = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=${encodeURIComponent(text)}`, { headers: { "Accept-Language": navigator.language || "en" } });
+    if (!res.ok) throw new Error(`search answered ${res.status}`);
+    list = await res.json();
+  } catch (e) {
+    console.warn(e);
+    msg(offlineHelp);
+    return;
+  }
+  if (!list.length) { msg(`No places found for <b>${esc(text)}</b>. Try a city or street name.`); return; }
+  if (list.length === 1) return loadPlace(+list[0].lat, +list[0].lon, list[0].display_name.split(",").slice(0, 2).join(","));
+  $("results").innerHTML = list.map((p, i) => `<li><button type="button" data-i="${i}">${esc(p.display_name)}</button></li>`).join("");
+  $("results").style.display = "block";
+  msg("Pick a place:");
+  $("results").onclick = (e) => {
+    const b = e.target.closest("button[data-i]"); if (!b) return;
+    const p = list[+b.dataset.i];
+    $("results").style.display = "none";
+    loadPlace(+p.lat, +p.lon, p.display_name.split(",").slice(0, 2).join(","));
+  };
+}
+$("searchrow").addEventListener("submit", (e) => { e.preventDefault(); const t = $("q").value.trim(); if (t) { $("q").blur(); search(t); } });
+
+// ---------- Map files (.osm XML from openstreetmap.org Export, or Overpass JSON) ----------
+$("filebtn").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", async () => {
+  const f = $("file").files[0]; $("file").value = "";
+  if (!f || busy) return;
+  busy = true;
+  try {
+    msg(`Reading <b>${esc(f.name)}</b>…`);
+    const text = await f.text();
+    const { doc, lat, lon } = text.trimStart().startsWith("{") ? fromJson(text) : fromOsmXml(text);
+    msg(`Building <b>${esc(f.name)}</b>…`);
+    const out = await sendMap(doc, lat, lon);
+    msg(out.ok ? `Driving in <b>${esc(f.name)}</b>: ${esc(out.text)}.` : esc(out.text));
+    if (out.ok) focusGame();
+  } catch (e) {
+    console.warn(e);
+    msg(`That file didn't work as map data (${esc(e.message)}). Use the <b>map.osm</b> file from openstreetmap.org's Export.`);
+  } finally { busy = false; }
+});
+
+function centerOf(nodes) {
+  let la = 0, lo = 0, n = 0;
+  for (const e of nodes) { la += e.lat; lo += e.lon; n++; }
+  if (!n) throw new Error("no map points in the file");
+  return [la / n, lo / n];
+}
+function fromJson(text) {
+  const doc = JSON.parse(text);
+  if (!Array.isArray(doc.elements)) throw new Error("expected OpenStreetMap JSON with an elements list");
+  const [lat, lon] = centerOf(doc.elements.filter((e) => e.type === "node" && e.lat != null));
+  return { doc, lat, lon };
+}
+function fromOsmXml(text) {
+  const xml = new DOMParser().parseFromString(text, "application/xml");
+  if (xml.querySelector("parsererror")) throw new Error("not an .osm file");
+  const tagsOf = (el) => { const t = {}; for (const c of el.children) if (c.tagName === "tag") t[c.getAttribute("k")] = c.getAttribute("v"); return t; };
+  const elements = [];
+  const nodes = [];
+  for (const el of xml.documentElement.children) {
+    const id = +el.getAttribute("id");
+    if (el.tagName === "node") {
+      const n = { type: "node", id, lat: +el.getAttribute("lat"), lon: +el.getAttribute("lon") };
+      elements.push(n); nodes.push(n);
+    } else if (el.tagName === "way") {
+      const nds = [];
+      for (const c of el.children) if (c.tagName === "nd") nds.push(+c.getAttribute("ref"));
+      elements.push({ type: "way", id, nodes: nds, tags: tagsOf(el) });
+    } else if (el.tagName === "relation") {
+      const members = [];
+      for (const c of el.children) if (c.tagName === "member") members.push({ type: c.getAttribute("type"), ref: +c.getAttribute("ref"), role: c.getAttribute("role") || "" });
+      elements.push({ type: "relation", id, members, tags: tagsOf(el) });
+    }
+  }
+  const b = xml.querySelector("bounds");
+  let lat, lon;
+  if (b) { lat = (+b.getAttribute("minlat") + +b.getAttribute("maxlat")) / 2; lon = (+b.getAttribute("minlon") + +b.getAttribute("maxlon")) / 2; }
+  else [lat, lon] = centerOf(nodes);
+  return { doc: { elements }, lat, lon };
+}
+
+// ---------- A made-up sample town, so there's something to drive right away ----------
+function sampleTown() {
+  const lat0 = 39.0, lon0 = -86.0;
+  const kx = 111412.84 * Math.cos(lat0 * Math.PI / 180), kz = 111132.92 - 559.82 * Math.cos(2 * lat0 * Math.PI / 180);
+  const el = []; let nid = 1, wid = 1;
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const node = (x, z) => { const id = nid++; el.push({ type: "node", id, lat: lat0 - z / kz, lon: lon0 + x / kx }); return id; };
+  const way = (ids, tags) => el.push({ type: "way", id: wid++, nodes: ids, tags });
+  const N = 8, S = 95, off = (N * S) / 2;
+  const grid = [];
+  for (let i = 0; i <= N; i++) { grid[i] = []; for (let j = 0; j <= N; j++) grid[i][j] = node(i * S - off + (j === 4 ? 0 : (rnd() - .5) * 6), j * S - off + (i === 4 ? 0 : (rnd() - .5) * 6)); }
+  for (let i = 0; i <= N; i++) {
+    const cls = i === 4 ? "primary" : i % 4 === 0 ? "secondary" : "residential";
+    way(grid[i].slice(), { highway: cls, name: "Avenue " + i });
+    way(grid.map((col) => col[i]), { highway: cls, name: "Street " + i });
+  }
+  // A loop road around a pond in one block.
+  const pc = [-off + 1.5 * S, -off + 6.5 * S];
+  const ring = []; for (let k = 0; k < 16; k++) { const a = k / 16 * Math.PI * 2; ring.push(node(pc[0] + Math.cos(a) * 30, pc[1] + Math.sin(a) * 22)); }
+  way([...ring, ring[0]], { natural: "water" });
+  const park = [node(-off + S + 6, -off + 6 * S + 6), node(-off + 2 * S - 6, -off + 6 * S + 6), node(-off + 2 * S - 6, -off + 7 * S - 6), node(-off + S + 6, -off + 7 * S - 6)];
+  way([...park, park[0]], { leisure: "park" });
+  // Buildings: a downtown in the middle, houses toward the edges.
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+    if (i === 1 && j === 6) continue;
+    const cx = i * S - off + S / 2, cz = j * S - off + S / 2;
+    const d = Math.hypot(cx, cz) / off;
+    const city = d < 0.55;
+    const per = city ? 2 : 3, inner = S - 22, cell = inner / per;
+    for (let a = 0; a < per; a++) for (let b = 0; b < per; b++) {
+      if (!city && rnd() < 0.25) continue;
+      const w = cell * (city ? 0.82 : 0.55) * (0.8 + rnd() * 0.2), h = cell * (city ? 0.82 : 0.5) * (0.8 + rnd() * 0.2);
+      const x = cx - inner / 2 + cell * (a + 0.5), z = cz - inner / 2 + cell * (b + 0.5);
+      const ids = [node(x - w / 2, z - h / 2), node(x + w / 2, z - h / 2), node(x + w / 2, z + h / 2), node(x - w / 2, z + h / 2)];
+      way([...ids, ids[0]], city ? { building: "commercial", "building:levels": String(Math.round(3 + rnd() * 18 * (1 - d))) } : { building: "house" });
+    }
+  }
+  return { doc: { elements: el }, lat: lat0, lon: lon0 };
+}
+// A real place shipped with the game (sample.json beside this page), if there is one.
+let bundled;
+async function bundledSample() {
+  if (bundled !== undefined) return bundled;
+  try {
+    const res = await fetch("./sample.json");
+    if (!res.ok) throw 0;
+    const text = await res.text();
+    const head = JSON.parse(text.slice(0, text.indexOf(',"elements"')) + "}");
+    bundled = { doc: text, lat: head.lat, lon: head.lon, label: head.label, start: head.start, terrain: null };
+    const tr = head.terrain;
+    if (tr) {
+      try {
+        const r = await fetch("./" + tr.file);
+        if (!r.ok) throw 0;
+        const bin = atob((await r.json()).data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const u16 = new Uint16Array(bytes.buffer);
+        const heights = new Float32Array(u16.length);
+        for (let i = 0; i < u16.length; i++) heights[i] = u16[i] * tr.scale;
+        if (heights.length === tr.w * tr.h) bundled.terrain = { ...tr, heights };
+      } catch { /* drive it flat */ }
+    }
+  } catch { bundled = null; }
+  return bundled;
+}
+$("samplebtn").addEventListener("click", async () => {
+  if (busy) return;
+  const real = await bundledSample();
+  const s = real || sampleTown();
+  const out = await sendMap(s.doc, s.lat, s.lon, s.start, s.terrain);
+  msg(!out.ok ? esc(out.text) : real ? `Driving in <b>${esc(real.label)}</b>.` : "Driving in a made-up sample town. Search a place or load a map file to drive somewhere real.");
+  focusGame();
+});
+$("game").addEventListener("pointerdown", () => focusGame());
+
+// ---------- Keep the search text across page reloads ----------
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => ({ q: $("q").value }));
+hot?.ready?.((d) => { if (d?.q) $("q").value = d.q; });
+
+// ---------- Boot ----------
+async function boot() {
+  const bar = $("progbar"), txt = $("progtxt");
+  try {
+    const res = await fetch("./drive_vibe_bg.wasm");
+    if (!res.ok) throw new Error(`game file answered ${res.status}`);
+    const total = +res.headers.get("content-length") || 0;
+    const reader = res.body.getReader(); const parts = []; let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      parts.push(value); got += value.length;
+      bar.style.width = total ? `${Math.min(100, got / total * 100)}%` : `${Math.min(95, got / 170000)}%`;
+      txt.textContent = `Loading the game… ${(got / 1e6).toFixed(1)} MB`;
+    }
+    txt.textContent = "Starting the engine…";
+    await init({ module_or_path: await new Blob(parts).arrayBuffer() });
+  } catch (e) {
+    $("loader").classList.add("err");
+    txt.textContent = `The game couldn't start: ${e.message}. This browser may not support WebGL2.`;
+    return;
+  }
+  try { run_game(); } catch (e) {
+    if (!String(e?.message ?? e).includes("Using exceptions for control flow")) { console.error(e); }
+  }
+  // Give the engine a moment to make its first frame, then load the sample town.
+  setTimeout(async () => {
+    const real = await bundledSample();
+    const s = real || sampleTown();
+    const out = await sendMap(s.doc, s.lat, s.lon, s.start, s.terrain);
+    $("loader").remove();
+    msg(!out.ok ? esc(out.text) : real ? `Driving in <b>${esc(real.label)}</b>. Search or load a map file to go somewhere else.` : "Search a place to drive its real streets, or warm up in this made-up sample town.");
+    focusGame();
+  }, 300);
+}
+boot();
+</script>
+</body>
+</html>
