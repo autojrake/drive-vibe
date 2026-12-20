@@ -16,6 +16,7 @@ pub struct TerrainData {
     pub east: f64,
 }
 
+#[derive(Clone)]
 pub struct Terrain {
     heights: Vec<f32>,
     w: usize,
@@ -65,6 +66,47 @@ impl Terrain {
             a + (b - a) * tx + (c - a) * tz
         } else {
             d + (c - d) * (1.0 - tx) + (b - d) * (1.0 - tz)
+        }
+    }
+
+    /// Lowers the ground along the segment a-b towards heights ta (at a) and tb (at b). Fully
+    /// within `inner` meters of the segment, easing back to the old ground at `outer`. Never raises.
+    pub fn lower_along(&mut self, a: Vec2, b: Vec2, ta: f32, tb: f32, inner: f32, outer: f32) {
+        let lo = a.min(b) - Vec2::splat(outer);
+        let hi = a.max(b) + Vec2::splat(outer);
+        let fi = |x: f32| (x - self.x0) / self.dx;
+        let fj = |z: f32| (z - self.z0) / self.dz;
+        let (ia, ib) = (fi(lo.x).min(fi(hi.x)), fi(lo.x).max(fi(hi.x)));
+        let (ja, jb) = (fj(lo.y).min(fj(hi.y)), fj(lo.y).max(fj(hi.y)));
+        if ib < 0.0 || jb < 0.0 || ia > (self.w - 1) as f32 || ja > (self.h - 1) as f32 {
+            return;
+        }
+        let i0 = ia.floor().max(0.0) as usize;
+        let i1 = (ib.ceil() as usize).min(self.w - 1);
+        let j0 = ja.floor().max(0.0) as usize;
+        let j1 = (jb.ceil() as usize).min(self.h - 1);
+        let ab = b - a;
+        let len2 = ab.length_squared().max(1e-6);
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let p = self.pos(i, j);
+                let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+                let d = (a + ab * t).distance(p);
+                if d >= outer {
+                    continue;
+                }
+                let k = if d <= inner {
+                    1.0
+                } else {
+                    let x = (outer - d) / (outer - inner);
+                    x * x * (3.0 - 2.0 * x)
+                };
+                let target = ta + (tb - ta) * t;
+                let h = &mut self.heights[j * self.w + i];
+                if *h > target {
+                    *h -= k * (*h - target);
+                }
+            }
         }
     }
 

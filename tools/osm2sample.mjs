@@ -9,7 +9,7 @@ import { DOMParser } from "linkedom";
 const [file, label = "Home map", startArg] = process.argv.slice(2);
 const xml = new DOMParser().parseFromString(fs.readFileSync(file, "utf8"), "text/xml");
 const KEEP_TAGS = new Set(["highway", "building", "building:part", "building:levels", "height", "lanes", "width",
-  "oneway", "junction", "area", "natural", "waterway", "leisure", "landuse", "type"]);
+  "oneway", "junction", "area", "bridge", "natural", "waterway", "leisure", "landuse", "type"]);
 const wanted = (t) => (t.highway) || (t.building && t.building !== "no") || (t["building:part"] && t["building:part"] !== "no") ||
   ["water"].includes(t.natural) || ["wood", "grassland", "scrub"].includes(t.natural) || t.waterway === "riverbank" ||
   ["park", "garden", "pitch", "golf_course"].includes(t.leisure) ||

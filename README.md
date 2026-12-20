@@ -39,6 +39,12 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
    open dataset (Terrarium PNGs, worldwide, no key): about 5-10 m detail in the US, about 30 m in
    most other places. If the tiles can't be reached (for example inside the Claude preview), the
    area loads flat.
+   Elevation data often shows an overpass as a hill. Bridge roads (`bridge=*`) keep that height
+   as their deck (or span straight between their ends over a dip), and the ground is cut down
+   along roads that cross under a bridge, so they pass beneath it. The car rides on the deck or
+   the road below, whichever is nearer its own height.
+   Each map piece draws only the roads, center lines and buildings inside its own square, on its
+   own ground, so a road that runs on into the next piece is drawn there instead.
 
 Map data © OpenStreetMap contributors, ODbL. Elevation: USGS 3DEP for the home map, AWS Terrain Tiles (Mapzen/Tilezen sources) elsewhere. Credits are shown in the game.
 
@@ -58,6 +64,7 @@ Rust code changed.
 
 ## Layout
 - `src/osm.rs`: parses Overpass-style JSON, projects lat/lon to meters, roads/buildings/areas.
+- `src/bridge.rs`: bridge decks and the ground cuts under them.
 - `src/mesh.rs`: road strips with mitred joins and junction caps, dashed/solid center lines,
   extruded buildings (height from `height` / `building:levels`, else a guess by type), earcut roofs.
 - `src/lib.rs`: Bevy app, JS bridge (`load_map`, `set_touch`, `reset_car`, `toggle_camera`,

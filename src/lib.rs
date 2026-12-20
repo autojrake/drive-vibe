@@ -5,6 +5,7 @@
 //! The page calls `begin_world` once per place, then `add_cell` for the centre cell and its
 //! neighbours as they arrive, and `remove_cell` for cells left far behind.
 
+mod bridge;
 mod mesh;
 mod osm;
 mod terrain;
@@ -198,6 +199,9 @@ struct CellData {
     building_grid: HashMap<(i32, i32), Vec<u32>>,
     roads: Vec<(Vec2, Vec2, f32)>,
     road_grid: HashMap<(i32, i32), Vec<u32>>,
+    /// Bridge deck pieces: ends, heights at the ends, half width.
+    decks: Vec<(Vec2, Vec2, f32, f32, f32)>,
+    deck_grid: HashMap<(i32, i32), Vec<u32>>,
     terrain: Option<terrain::Terrain>,
 }
 
@@ -247,6 +251,28 @@ impl World2d {
     }
     fn ground(&self, p: Vec2) -> f32 {
         self.cell_at(p).and_then(|c| c.terrain.as_ref()).map_or(0.0, |t| t.height(p))
+    }
+    /// Height the car rests on at p, given its current height y: the ground, or a bridge deck
+    /// when the car is on it. A deck counts when it's nearer the car than the ground and not
+    /// more than a small step above it, so roads under a bridge stay under it.
+    fn surface(&self, p: Vec2, y: f32) -> f32 {
+        let g = self.ground(p);
+        let Some(c) = self.cell_at(p) else { return g };
+        let Some(list) = c.deck_grid.get(&bucket(p)) else { return g };
+        let mut best = g;
+        for &i in list {
+            let (a, b, ha, hb, half) = c.decks[i as usize];
+            let ab = b - a;
+            let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            if (a + ab * t).distance(p) > half + 0.5 {
+                continue;
+            }
+            let d = ha + (hb - ha) * t;
+            if d - y < 1.5 && (d - y).abs() < (best - y).abs() {
+                best = d;
+            }
+        }
+        best
     }
     fn inside_building(&self, p: Vec2) -> bool {
         let Some(c) = self.cell_at(p) else { return false };
@@ -311,13 +337,19 @@ fn handle_requests(
                     }
                 };
                 let proj = world2d.proj();
-                let terrain = terrain.and_then(|d| terrain::Terrain::new(d, &proj));
+                let mut terrain = terrain.and_then(|d| terrain::Terrain::new(d, &proj));
+                // Bridge decks keep the original ground's height; then the ground is cut down
+                // along roads that pass under bridges.
+                let decks = bridge::decks(&map, terrain.as_ref());
+                if let Some(t) = terrain.as_mut() {
+                    bridge::carve(&map, &decks, t);
+                }
                 let size = world2d.size;
                 let centre = Vec2::new(cx as f32 * size, cy as f32 * size);
                 let (core_lo, core_hi) = (centre - Vec2::splat(size * 0.5), centre + Vec2::splat(size * 0.5));
 
                 let mut cell = CellData { terrain: None, ..default() };
-                let built_meshes = mesh::build(&map, terrain.as_ref());
+                let built_meshes = mesh::build(&map, terrain.as_ref(), &decks, core_lo, core_hi);
                 let mut add = |buf: mesh::MeshBuf, mat: StandardMaterial, list: &mut Vec<Entity>| {
                     if buf.is_empty() {
                         return;
@@ -378,6 +410,20 @@ fn handle_requests(
                             if len > 8.0 && best.is_none_or(|(s, _, _)| score < s) {
                                 let d = b - a;
                                 best = Some((score, mid, f32::atan2(-d.x, -d.y)));
+                            }
+                        }
+                    }
+                }
+                for d in decks.iter().zip(&map.roads).filter_map(|(d, r)| d.as_ref().map(|d| (d, r.width * 0.5))) {
+                    let (deck, half) = d;
+                    for k in 0..deck.pts.len().saturating_sub(1) {
+                        let (a, b) = (deck.pts[k], deck.pts[k + 1]);
+                        let i = cell.decks.len() as u32;
+                        cell.decks.push((a, b, deck.h[k], deck.h[k + 1], half));
+                        let (c0, c1) = (bucket(a.min(b) - Vec2::splat(half + 1.0)), bucket(a.max(b) + Vec2::splat(half + 1.0)));
+                        for bx in c0.0..=c1.0 {
+                            for bz in c0.1..=c1.1 {
+                                cell.deck_grid.entry((bx, bz)).or_default().push(i);
                             }
                         }
                     }
@@ -536,14 +582,17 @@ fn ui_commands(
 pub fn check_map(json: String, lat: f64, lon: f64) -> String {
     match osm::parse(&json, lat, lon) {
         Ok(map) => {
-            let terrain = PENDING_TERRAIN.lock().unwrap().take()
+            let mut terrain = PENDING_TERRAIN.lock().unwrap().take()
                 .and_then(|d| terrain::Terrain::new(d, &osm::Projector::new(lat, lon)));
-            let m = mesh::build(&map, terrain.as_ref());
+            let decks = bridge::decks(&map, terrain.as_ref());
+            let under = terrain.as_mut().map_or(0, |t| bridge::carve(&map, &decks, t));
             let big = Vec2::splat(1.0e7);
+            let m = mesh::build(&map, terrain.as_ref(), &decks, -big, big);
             let ground_tris = terrain.as_ref().map_or(0, |t| t.mesh(&map, -big, big).idx.len() / 3);
             format!(
-                "ground_tris={ground_tris} roads={} buildings={} areas={} road_tris={} building_tris={} mark_tris={}",
+                "ground_tris={ground_tris} roads={} bridges={} under={under} buildings={} areas={} road_tris={} building_tris={} mark_tris={}",
                 map.roads.len(),
+                decks.iter().filter(|d| d.is_some()).count(),
                 map.buildings.len(),
                 map.areas.len(),
                 m.roads.idx.len() / 3,
@@ -553,6 +602,19 @@ pub fn check_map(json: String, lat: f64, lon: f64) -> String {
         }
         Err(e) => format!("error: {e}"),
     }
+}
+
+/// For tests: ground heights after bridge cuts, at `n` points from (x0, z0) to (x1, z1) in
+/// meters from lat/lon. Uses the terrain set just before.
+#[wasm_bindgen]
+pub fn probe_ground(json: String, lat: f64, lon: f64, x0: f32, z0: f32, x1: f32, z1: f32, n: u32) -> Vec<f32> {
+    let Ok(map) = osm::parse(&json, lat, lon) else { return Vec::new() };
+    let Some(mut t) = PENDING_TERRAIN.lock().unwrap().take()
+        .and_then(|d| terrain::Terrain::new(d, &osm::Projector::new(lat, lon))) else { return Vec::new() };
+    let decks = bridge::decks(&map, Some(&t));
+    bridge::carve(&map, &decks, &mut t);
+    let (a, b) = (Vec2::new(x0, z0), Vec2::new(x1, z1));
+    (0..n).map(|k| t.height(a.lerp(b, k as f32 / (n.max(2) - 1) as f32))).collect()
 }
 
 fn drive_car(
@@ -610,7 +672,8 @@ fn drive_car(
     }
     // Hills: gravity along the slope.
     let fwd0 = Vec2::new(-car.heading.sin(), -car.heading.cos());
-    let pitch = f32::atan2(world2d.ground(pos + fwd0 * 1.5) - world2d.ground(pos - fwd0 * 1.5), 3.0);
+    let y0 = t.translation.y;
+    let pitch = f32::atan2(world2d.surface(pos + fwd0 * 1.5, y0) - world2d.surface(pos - fwd0 * 1.5, y0), 3.0);
     v -= 9.81 * pitch.sin() * dt;
     // Drag, plus extra on grass.
     v -= v * (0.12 + if car.on_road { 0.0 } else { 0.9 }) * dt;
@@ -654,9 +717,9 @@ fn drive_car(
     // Sit on the ground, tilted to the slope.
     let p = Vec2::new(t.translation.x, t.translation.z);
     let right = Vec2::new(car.heading.cos(), -car.heading.sin());
-    let gy = world2d.ground(p);
-    let pitch = f32::atan2(world2d.ground(p + fwd * 1.5) - world2d.ground(p - fwd * 1.5), 3.0);
-    let roll = f32::atan2(world2d.ground(p + right * 0.9) - world2d.ground(p - right * 0.9), 1.8);
+    let gy = world2d.surface(p, y0);
+    let pitch = f32::atan2(world2d.surface(p + fwd * 1.5, gy) - world2d.surface(p - fwd * 1.5, gy), 3.0);
+    let roll = f32::atan2(world2d.surface(p + right * 0.9, gy) - world2d.surface(p - right * 0.9, gy), 1.8);
     t.translation.y = gy;
     t.rotation = Quat::from_rotation_y(car.heading) * Quat::from_rotation_x(pitch) * Quat::from_rotation_z(roll);
 

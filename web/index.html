@@ -102,7 +102,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 <div id="loader">
   <div>
     <h1>Drive Vibe</h1>
-    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v11</span></p>
+    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v12</span></p>
     <div id="prog"><div id="progbar"></div></div>
     <div id="progtxt">Loading the game…</div>
   </div>
@@ -125,7 +125,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
       <button class="btn" id="samplebtn" type="button">Home map</button>
       <button class="btn" id="srvbtn" type="button" aria-expanded="false" aria-controls="srvpanel">Servers</button>
       <button class="btn" id="hidebtn" type="button" aria-expanded="true">Hide</button>
-      <span class="ver" title="Drive Vibe version">v11</span>
+      <span class="ver" title="Drive Vibe version">v12</span>
       <input id="file" type="file" accept=".osm,.xml,.json,application/json,text/xml" hidden>
     </div>
     <fieldset id="srvpanel" hidden>
@@ -166,7 +166,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 </div>
 
 <script type="module">
-import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=11";
+import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=12";
 
 const $ = (id) => document.getElementById(id);
 const msg = (html) => { $("msg").innerHTML = html; };
@@ -462,7 +462,7 @@ const terrainCache = new Map();
 // first, before any other. After that, every cell that comes within 400 m of the car (the size of
 // a small piece), measured to the cell's nearest edge, is queued. When a download slot opens, the
 // queued cell whose centre is the smallest angle from the way the car points goes next. Queued
-// cells that have dropped out of range by their turn are skipped. Cells more than two away are
+// cells that drop out of range are taken off the queue straight away. Cells more than two away are
 // unloaded to save memory. Ground heights use one shared 8 m lattice, so hills line up exactly
 // where cells meet.
 const STEP = 8, MARGIN = 128, KEEP = 2, REACH = 400;
@@ -560,7 +560,10 @@ window.drivePose = (x, z, h) => {
   const w = world; if (!w) return;
   w.pose = { x, z, h };
   const here = cellOf(w, x, z);
-  let added = false;
+  // Drop queued cells that are now loaded or out of range, so the count and order stay current.
+  const before = w.queue.length;
+  w.queue = w.queue.filter((c) => !w.cells.has(`${c[0]},${c[1]}`) && distToCell(w, c) < REACH);
+  let added = w.queue.length !== before;
   for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
     const c = [here[0] + dx, here[1] + dy];
     if (w.cells.has(`${c[0]},${c[1]}`) || w.queue.some((q) => same(q, c))) continue;
@@ -776,7 +779,7 @@ let bundled;
 async function bundledSample() {
   if (bundled !== undefined) return bundled;
   try {
-    const res = await fetch("./sample.json?v=11");
+    const res = await fetch("./sample.json?v=12");
     if (!res.ok) throw 0;
     const text = await res.text();
     const head = JSON.parse(text.slice(0, text.indexOf(',"elements"')) + "}");
@@ -784,7 +787,7 @@ async function bundledSample() {
     const tr = head.terrain;
     if (tr) {
       try {
-        const r = await fetch("./" + tr.file + "?v=11");
+        const r = await fetch("./" + tr.file + "?v=12");
         if (!r.ok) throw 0;
         const bin = atob((await r.json()).data);
         const bytes = new Uint8Array(bin.length);
@@ -827,7 +830,7 @@ async function boot() {
     return;
   }
   try {
-    const res = await fetch("./drive_vibe_bg.wasm?v=11");
+    const res = await fetch("./drive_vibe_bg.wasm?v=12");
     if (!res.ok) throw new Error(`game file answered ${res.status}`);
     const total = +res.headers.get("content-length") || 0;
     const reader = res.body.getReader(); const parts = []; let got = 0;

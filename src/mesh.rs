@@ -1,6 +1,7 @@
 //! Builds render meshes (roads, markings, buildings, parks, water) from parsed map shapes.
 //! With a terrain, roads and markings follow the ground and buildings sit on it.
 
+use crate::bridge::Deck;
 use crate::osm::{AreaKind, MapData, RoadClass};
 use crate::terrain::Terrain;
 use bevy::asset::RenderAssetUsages;
@@ -78,19 +79,7 @@ fn perp(d: Vec2) -> Vec2 {
     Vec2::new(-d.y, d.x)
 }
 
-/// Adds points so no segment is longer than `step` (so roads can follow the ground).
-fn densify(pts: &[Vec2], step: f32) -> Vec<Vec2> {
-    let mut out = Vec::with_capacity(pts.len() * 2);
-    for w in pts.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let n = (a.distance(b) / step).ceil().clamp(1.0, 10_000.0) as usize;
-        for k in 0..n {
-            out.push(a.lerp(b, k as f32 / n as f32));
-        }
-    }
-    out.push(*pts.last().unwrap());
-    out
-}
+use crate::bridge::densify;
 
 /// Left/right offsets for a polyline with mitred joins.
 fn offsets(pts: &[Vec2], half: f32) -> Vec<(Vec2, Vec2)> {
@@ -134,9 +123,36 @@ const BUILDING_COLORS: [[f32; 3]; 7] = [
     [0.55, 0.58, 0.62],
 ];
 
-pub fn build(map: &MapData, terrain: Option<&Terrain>) -> BuiltMeshes {
+/// Part of the segment a-b inside the rectangle [lo, hi], as fractions of the segment.
+fn clip(a: Vec2, b: Vec2, lo: Vec2, hi: Vec2) -> Option<(f32, f32)> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (p, q) in [(-d.x, a.x - lo.x), (d.x, hi.x - a.x), (-d.y, a.y - lo.y), (d.y, hi.y - a.y)] {
+        if p.abs() < 1e-9 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+        }
+    }
+    (t1 - t0 > 1e-6).then_some((t0, t1))
+}
+
+fn inside(p: Vec2, lo: Vec2, hi: Vec2) -> bool {
+    p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y
+}
+
+/// Builds the meshes for one cell. Roads, markings and buildings are drawn only inside
+/// [lo, hi], the cell's own square, so a road that runs on into the next cell is drawn there on
+/// that cell's ground instead. Bridge roads are drawn on their decks.
+pub fn build(map: &MapData, terrain: Option<&Terrain>, decks: &[Option<Deck>], lo: Vec2, hi: Vec2) -> BuiltMeshes {
     let ground = |p: Vec2| terrain.map_or(0.0, |t| t.height(p));
-    let at = |p: Vec2, lift: f32| Vec3::new(p.x, ground(p) + lift, p.y);
     let mut roads = MeshBuf::default();
     let mut marks = MeshBuf::default();
     let mut buildings = MeshBuf::default();
@@ -154,23 +170,61 @@ pub fn build(map: &MapData, terrain: Option<&Terrain>) -> BuiltMeshes {
     }
 
     let step = if terrain.is_some() { 4.0 } else { 1.0e9 };
-    for r in &map.roads {
-        let lift = road_lift(r.class, terrain.is_some());
+    for (ri, r) in map.roads.iter().enumerate() {
+        let deck = decks.get(ri).and_then(|d| d.as_ref());
+        let lift = road_lift(r.class, terrain.is_some()) + if deck.is_some() { 0.05 } else { 0.0 };
         let col = r.class.color();
         let half = r.width * 0.5;
+        // Height of the road surface at a point, `s` meters along the way.
+        let surface = |p: Vec2, s: f32| deck.map_or_else(|| ground(p), |d| d.at_s(s));
         let pts = densify(&r.pts, step);
+        let mut along = Vec::with_capacity(pts.len());
+        let mut acc = 0.0;
+        for (k, p) in pts.iter().enumerate() {
+            if k > 0 {
+                acc += pts[k - 1].distance(*p);
+            }
+            along.push(acc);
+        }
         let off = offsets(&pts, half);
+        let side = [0.45, 0.45, 0.47, 1.0];
         for i in 0..off.len() - 1 {
-            let (l0, r0) = off[i];
-            let (l1, r1) = off[i + 1];
-            roads.quad(at(l0, lift), at(r0, lift), at(l1, lift), at(r1, lift), col);
+            let Some((t0, t1)) = clip(pts[i], pts[i + 1], lo, hi) else { continue };
+            let (l0, r0) = (off[i].0.lerp(off[i + 1].0, t0), off[i].1.lerp(off[i + 1].1, t0));
+            let (l1, r1) = (off[i].0.lerp(off[i + 1].0, t1), off[i].1.lerp(off[i + 1].1, t1));
+            let s0 = along[i] + (along[i + 1] - along[i]) * t0;
+            let s1 = along[i] + (along[i + 1] - along[i]) * t1;
+            if let Some(d) = deck {
+                // Flat across the deck, with a slab edge below it.
+                let (y0, y1) = (d.at_s(s0) + lift, d.at_s(s1) + lift);
+                let v = |p: Vec2, y: f32| Vec3::new(p.x, y, p.y);
+                roads.quad(v(l0, y0), v(r0, y0), v(l1, y1), v(r1, y1), col);
+                roads.quad(v(l0, y0), v(l0, y0 - 0.9), v(l1, y1), v(l1, y1 - 0.9), side);
+                roads.quad(v(r0, y0 - 0.9), v(r0, y0), v(r1, y1 - 0.9), v(r1, y1), side);
+            } else {
+                let at = |p: Vec2| Vec3::new(p.x, ground(p) + lift, p.y);
+                roads.quad(at(l0), at(r0), at(l1), at(r1), col);
+            }
         }
         // Round off ends and junctions so connecting roads have no gaps.
+        let mut s_at_vertex = 0.0;
         for (k, p) in r.pts.iter().enumerate() {
+            if k > 0 {
+                s_at_vertex += r.pts[k - 1].distance(*p);
+            }
+            if !inside(*p, lo, hi) {
+                continue;
+            }
             let end = k == 0 || k + 1 == r.pts.len();
             let shared = r.node_ids.get(k).and_then(|id| map.node_use.get(id)).copied().unwrap_or(0) > 1;
             if end || shared {
-                roads.disc(*p, half * 1.02, &ground, lift - 0.001, col);
+                match deck {
+                    Some(d) => {
+                        let h = d.at_s(s_at_vertex);
+                        roads.disc(*p, half * 1.02, &|_| h, lift - 0.001, col);
+                    }
+                    None => roads.disc(*p, half * 1.02, &ground, lift - 0.001, col),
+                }
             }
         }
 
@@ -202,10 +256,16 @@ pub fn build(map: &MapData, terrain: Option<&Terrain>) -> BuiltMeshes {
                     let s0 = (along + t).max(3.0) - along;
                     let s1 = (along + t + step).min(total - 3.0) - along;
                     if on && s1 > s0 {
-                        let p0 = a + d * s0;
-                        let p1 = a + d * s1;
-                        let y = lift + 0.006;
-                        marks.quad(at(p0 + pw, y), at(p0 - pw, y), at(p1 + pw, y), at(p1 - pw, y), mcol);
+                        // Only the part inside this cell.
+                        if let Some((c0, c1)) = clip(a + d * s0, a + d * s1, lo, hi) {
+                            let (s0, s1) = (s0 + (s1 - s0) * c0, s0 + (s1 - s0) * c1);
+                            let p0 = a + d * s0;
+                            let p1 = a + d * s1;
+                            let y = lift + 0.006;
+                            let (y0, y1) = (surface(p0, along + s0) + y, surface(p1, along + s1) + y);
+                            let v = |p: Vec2, y: f32| Vec3::new(p.x, y, p.y);
+                            marks.quad(v(p0 + pw, y0), v(p0 - pw, y0), v(p1 + pw, y1), v(p1 - pw, y1), mcol);
+                        }
                     }
                     t += step;
                 }
@@ -215,6 +275,12 @@ pub fn build(map: &MapData, terrain: Option<&Terrain>) -> BuiltMeshes {
     }
 
     for b in &map.buildings {
+        // A building is drawn by the cell that holds the middle of its footprint.
+        let (blo, bhi) = b.ring.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(l, h), p| (l.min(*p), h.max(*p)));
+        let mid = (blo + bhi) * 0.5;
+        if !(mid.x >= lo.x && mid.x < hi.x && mid.y >= lo.y && mid.y < hi.y) {
+            continue;
+        }
         let base = BUILDING_COLORS[(b.seed as usize) % BUILDING_COLORS.len()];
         let shade = 0.92 + ((b.seed >> 8) % 100) as f32 / 1000.0;
         let wall = [base[0] * shade, base[1] * shade, base[2] * shade, 1.0];
