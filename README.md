@@ -48,6 +48,12 @@ cargo install wasm-bindgen-cli --version 0.2.130
 npx http-server dist  # then open http://localhost:8080
 ```
 
+## Releasing
+The version shows as a small "vN" label in the game's menu and on its loading screen.
+`./release.sh "What changed"` bumps `VERSION`, stamps the new number into the page, copies the
+build into `docs/` (what GitHub Pages serves), commits and pushes. Run `./build.sh` first when the
+Rust code changed.
+
 ## Layout
 - `src/osm.rs`: parses Overpass-style JSON, projects lat/lon to meters, roads/buildings/areas.
 - `src/mesh.rs`: road strips with mitred joins and junction caps, dashed/solid center lines,
