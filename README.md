@@ -10,7 +10,11 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
 - Tap MPH under the speed to switch to km/h.
 
 ## Getting a place
-1. **Search** (place name, or `lat, lon`): uses Nominatim for search and the Overpass API for
+1. **Search** (place name, or `lat, lon`): the map loads in square pieces (400, 560 or 800 m, picked
+   in the menu). The piece around the chosen spot loads first, then its 4 side neighbours, then its
+   4 corners, in the background. As you drive into another piece, its missing neighbours load the
+   same way, and pieces more than two away are dropped. The edge of what's loaded acts as a wall
+   until the next piece arrives. Search uses Nominatim for search and the Overpass API for
    map data. Works wherever the page is hosted on a normal website or a local server.
    The Claude artifact preview blocks outside network requests, so search fails there.
 2. **Load map file**: on openstreetmap.org, move to an area, choose Export, then Export again to

@@ -1,7 +1,9 @@
 //! Drive Vibe: drive the real streets of any place, built from OpenStreetMap data.
 //!
-//! The web page (web/index.html) finds a place and fetches its map data, then hands it to
-//! `load_map`. Bevy builds the roads and buildings and runs the car.
+//! The web page (web/index.html) finds a place and fetches its map data in square cells, then
+//! hands each cell to the game. Bevy builds the roads, buildings and ground, and runs the car.
+//! The page calls `begin_world` once per place, then `add_cell` for the centre cell and its
+//! neighbours as they arrive, and `remove_cell` for cells left far behind.
 
 mod mesh;
 mod osm;
@@ -16,31 +18,75 @@ use wasm_bindgen::prelude::*;
 
 // ---------- Bridge to the web page ----------
 
-struct MapRequest {
-    json: String,
-    lat: f64,
-    lon: f64,
-    /// Optional start point (lat, lon) and compass heading in degrees (0 = north, 90 = east).
-    start: Option<(f64, f64, f32)>,
+enum Request {
+    Begin { lat: f64, lon: f64, size: f32 },
+    Start { lat: f64, lon: f64, heading: f32 },
+    Add { cx: i32, cy: i32, json: String, terrain: Option<terrain::TerrainData> },
+    Remove { cx: i32, cy: i32 },
 }
 
-static PENDING_MAP: Mutex<Option<MapRequest>> = Mutex::new(None);
+static REQUESTS: Mutex<Vec<Request>> = Mutex::new(Vec::new());
 static TOUCH: Mutex<TouchInput> = Mutex::new(TouchInput { throttle: 0.0, steer: 0.0, active: false });
 static COMMANDS: Mutex<Vec<UiCommand>> = Mutex::new(Vec::new());
 static PENDING_TERRAIN: Mutex<Option<terrain::TerrainData>> = Mutex::new(None);
 
-/// Ground heights in meters for the next map: `w` x `h` grid, row 0 north, column 0 west.
-/// The bounds are the centres of the corner cells.
+fn push(r: Request) {
+    REQUESTS.lock().unwrap().push(r);
+}
+
+/// Starts a new world centred on lat/lon, made of square cells `cell_size` meters across.
+/// Cell (0, 0) is centred on lat/lon. Clears everything loaded before.
+#[wasm_bindgen]
+pub fn begin_world(lat: f64, lon: f64, cell_size: f32) {
+    push(Request::Begin { lat, lon, size: cell_size.max(50.0) });
+}
+
+/// Where the car starts, with a compass heading (0 = north, 90 = east). Otherwise the car starts
+/// on a road near the middle of the first cell.
+#[wasm_bindgen]
+pub fn set_start(lat: f64, lon: f64, heading_deg: f32) {
+    push(Request::Start { lat, lon, heading: heading_deg });
+}
+
+/// Ground heights in meters for the next cell: `w` x `h` grid, row 0 north, column 0 west.
+/// The bounds are the corner grid points. The grid may reach past the cell's edges.
 #[wasm_bindgen]
 pub fn set_terrain(heights: Vec<f32>, w: u32, h: u32, south: f64, west: f64, north: f64, east: f64) {
     *PENDING_TERRAIN.lock().unwrap() =
         Some(terrain::TerrainData { heights, w: w as usize, h: h as usize, south, west, north, east });
 }
 
-/// The next map is flat.
+/// The next cell is flat.
 #[wasm_bindgen]
 pub fn clear_terrain() {
     *PENDING_TERRAIN.lock().unwrap() = None;
+}
+
+/// Adds one cell of Overpass-style JSON (`{"elements":[...]}`), using the terrain set just before.
+#[wasm_bindgen]
+pub fn add_cell(cx: i32, cy: i32, json: String) {
+    let terrain = PENDING_TERRAIN.lock().unwrap().take();
+    push(Request::Add { cx, cy, json, terrain });
+}
+
+#[wasm_bindgen]
+pub fn remove_cell(cx: i32, cy: i32) {
+    push(Request::Remove { cx, cy });
+}
+
+/// Loads one whole map as a single cell (map files and the home map).
+#[wasm_bindgen]
+pub fn load_map(json: String, lat: f64, lon: f64) {
+    begin_world(lat, lon, 1.0e6);
+    add_cell(0, 0, json);
+}
+
+/// Like `load_map`, with the car starting at a given spot and compass heading.
+#[wasm_bindgen]
+pub fn load_map_at(json: String, lat: f64, lon: f64, start_lat: f64, start_lon: f64, heading_deg: f32) {
+    begin_world(lat, lon, 1.0e6);
+    set_start(start_lat, start_lon, heading_deg);
+    add_cell(0, 0, json);
 }
 
 #[derive(Clone, Copy)]
@@ -54,18 +100,6 @@ struct TouchInput {
 enum UiCommand {
     Reset,
     Camera,
-}
-
-/// Hand Overpass-style JSON (`{"elements":[...]}`) to the game, centred on lat/lon.
-#[wasm_bindgen]
-pub fn load_map(json: String, lat: f64, lon: f64) {
-    *PENDING_MAP.lock().unwrap() = Some(MapRequest { json, lat, lon, start: None });
-}
-
-/// Like `load_map`, with the car starting at a given spot and compass heading (0 = north, 90 = east).
-#[wasm_bindgen]
-pub fn load_map_at(json: String, lat: f64, lon: f64, start_lat: f64, start_lon: f64, heading_deg: f32) {
-    *PENDING_MAP.lock().unwrap() = Some(MapRequest { json, lat, lon, start: Some((start_lat, start_lon, heading_deg)) });
 }
 
 /// On-screen controls: throttle and steer in -1..1. `active` false hands control back to the keyboard.
@@ -89,14 +123,20 @@ pub fn toggle_camera() {
 extern "C" {
     #[wasm_bindgen(js_namespace = window, js_name = driveHud)]
     fn drive_hud(speed_kmh: f32, on_road: bool);
+    /// Called once per `add_cell`, in order.
     #[wasm_bindgen(js_namespace = window, js_name = driveMapReady)]
     fn drive_map_ready(ok: bool, message: &str);
+    /// Called when the car moves into another cell.
+    #[wasm_bindgen(js_namespace = window, js_name = driveCell)]
+    fn drive_cell(cx: i32, cy: i32);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn drive_hud(_: f32, _: bool) {}
 #[cfg(not(target_arch = "wasm32"))]
 fn drive_map_ready(_: bool, _: &str) {}
+#[cfg(not(target_arch = "wasm32"))]
+fn drive_cell(_: i32, _: i32) {}
 
 // ---------- Game ----------
 
@@ -118,12 +158,9 @@ pub fn run_game() {
         .init_resource::<World2d>()
         .init_resource::<CamMode>()
         .add_systems(Startup, setup)
-        .add_systems(Update, (load_pending_map, ui_commands, drive_car, follow_camera).chain())
+        .add_systems(Update, (handle_requests, ui_commands, drive_car, follow_camera, report_cell).chain())
         .run();
 }
-
-#[derive(Component)]
-struct MapEntity;
 
 #[derive(Component)]
 struct Car {
@@ -147,43 +184,225 @@ struct GroundPlane;
 #[derive(Resource, Default)]
 struct CamMode(u8);
 
-#[derive(Resource, Default)]
-struct World2d {
-    loaded: bool,
-    spawn: Vec2,
-    spawn_heading: f32,
-    /// Building footprints and road segments bucketed on a grid for quick lookups.
+/// Building footprints, road segments and ground of one cell, bucketed on a grid for lookups.
+#[derive(Default)]
+struct CellData {
+    entities: Vec<Entity>,
     buildings: Vec<Vec<Vec2>>,
     building_grid: HashMap<(i32, i32), Vec<u32>>,
     roads: Vec<(Vec2, Vec2, f32)>,
     road_grid: HashMap<(i32, i32), Vec<u32>>,
-    lo: Vec2,
-    hi: Vec2,
     terrain: Option<terrain::Terrain>,
 }
 
-const CELL: f32 = 24.0;
+#[derive(Resource)]
+struct World2d {
+    origin: (f64, f64),
+    size: f32,
+    cells: HashMap<(i32, i32), CellData>,
+    start_req: Option<(f64, f64, f32)>,
+    spawn: Option<(Vec2, f32)>,
+    car_placed: bool,
+    last_cell: Option<(i32, i32)>,
+}
 
-fn cell(p: Vec2) -> (i32, i32) {
-    ((p.x / CELL).floor() as i32, (p.y / CELL).floor() as i32)
+impl Default for World2d {
+    fn default() -> Self {
+        Self {
+            origin: (0.0, 0.0),
+            size: 1.0e6,
+            cells: HashMap::new(),
+            start_req: None,
+            spawn: None,
+            car_placed: false,
+            last_cell: None,
+        }
+    }
+}
+
+const BUCKET: f32 = 24.0;
+
+fn bucket(p: Vec2) -> (i32, i32) {
+    ((p.x / BUCKET).floor() as i32, (p.y / BUCKET).floor() as i32)
 }
 
 impl World2d {
+    fn loaded(&self) -> bool {
+        !self.cells.is_empty()
+    }
+    fn proj(&self) -> osm::Projector {
+        osm::Projector::new(self.origin.0, self.origin.1)
+    }
+    fn cell_of(&self, p: Vec2) -> (i32, i32) {
+        ((p.x / self.size).round() as i32, (p.y / self.size).round() as i32)
+    }
+    fn cell_at(&self, p: Vec2) -> Option<&CellData> {
+        self.cells.get(&self.cell_of(p))
+    }
     fn ground(&self, p: Vec2) -> f32 {
-        self.terrain.as_ref().map_or(0.0, |t| t.height(p))
+        self.cell_at(p).and_then(|c| c.terrain.as_ref()).map_or(0.0, |t| t.height(p))
     }
     fn inside_building(&self, p: Vec2) -> bool {
-        let Some(list) = self.building_grid.get(&cell(p)) else { return false };
-        list.iter().any(|&i| osm::point_in_ring(p, &self.buildings[i as usize]))
+        let Some(c) = self.cell_at(p) else { return false };
+        let Some(list) = c.building_grid.get(&bucket(p)) else { return false };
+        list.iter().any(|&i| osm::point_in_ring(p, &c.buildings[i as usize]))
     }
     fn on_road(&self, p: Vec2) -> bool {
-        let Some(list) = self.road_grid.get(&cell(p)) else { return false };
+        let Some(c) = self.cell_at(p) else { return false };
+        let Some(list) = c.road_grid.get(&bucket(p)) else { return false };
         list.iter().any(|&i| {
-            let (a, b, half) = self.roads[i as usize];
+            let (a, b, half) = c.roads[i as usize];
             let ab = b - a;
             let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
             (a + ab * t).distance(p) <= half + 0.6
         })
+    }
+}
+
+fn handle_requests(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut world2d: ResMut<World2d>,
+    mut car: Query<(&mut Car, &mut Transform), Without<GroundPlane>>,
+    mut plane: Query<&mut Transform, With<GroundPlane>>,
+) {
+    // Builds at most one cell per frame so driving stays smooth while neighbours arrive.
+    let mut built = false;
+    loop {
+        let req = {
+            let mut q = REQUESTS.lock().unwrap();
+            if q.is_empty() || (built && matches!(q[0], Request::Add { .. })) {
+                break;
+            }
+            q.remove(0)
+        };
+        match req {
+            Request::Begin { lat, lon, size } => {
+                for (_, c) in world2d.cells.drain() {
+                    for e in c.entities {
+                        commands.entity(e).despawn();
+                    }
+                }
+                *world2d = World2d { origin: (lat, lon), size, ..default() };
+            }
+            Request::Start { lat, lon, heading } => world2d.start_req = Some((lat, lon, heading)),
+            Request::Remove { cx, cy } => {
+                if let Some(c) = world2d.cells.remove(&(cx, cy)) {
+                    for e in c.entities {
+                        commands.entity(e).despawn();
+                    }
+                }
+            }
+            Request::Add { cx, cy, json, terrain } => {
+                built = true;
+                let (lat0, lon0) = world2d.origin;
+                let map = match osm::parse(&json, lat0, lon0) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        drive_map_ready(false, &e);
+                        continue;
+                    }
+                };
+                let proj = world2d.proj();
+                let terrain = terrain.and_then(|d| terrain::Terrain::new(d, &proj));
+                let size = world2d.size;
+                let centre = Vec2::new(cx as f32 * size, cy as f32 * size);
+                let (core_lo, core_hi) = (centre - Vec2::splat(size * 0.5), centre + Vec2::splat(size * 0.5));
+
+                let mut cell = CellData { terrain: None, ..default() };
+                let built_meshes = mesh::build(&map, terrain.as_ref());
+                let mut add = |buf: mesh::MeshBuf, mat: StandardMaterial, list: &mut Vec<Entity>| {
+                    if buf.is_empty() {
+                        return;
+                    }
+                    list.push(commands.spawn((Mesh3d(meshes.add(buf.into_mesh())), MeshMaterial3d(mats.add(mat)))).id());
+                };
+                let flat = |rough: f32| StandardMaterial {
+                    base_color: Color::WHITE,
+                    perceptual_roughness: rough,
+                    cull_mode: None,
+                    ..default()
+                };
+                if let Some(t) = &terrain {
+                    add(t.mesh(&map, core_lo, core_hi), StandardMaterial { cull_mode: None, ..flat(1.0) }, &mut cell.entities);
+                }
+                add(built_meshes.areas, flat(1.0), &mut cell.entities);
+                add(built_meshes.roads, flat(0.95), &mut cell.entities);
+                add(built_meshes.marks, flat(0.8), &mut cell.entities);
+                add(built_meshes.buildings, StandardMaterial { double_sided: true, ..flat(0.9) }, &mut cell.entities);
+
+                for b in &map.buildings {
+                    let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+                    for p in &b.ring {
+                        lo = lo.min(*p);
+                        hi = hi.max(*p);
+                    }
+                    let (c0, c1) = (bucket(lo), bucket(hi));
+                    if (c1.0 - c0.0 + 1) * (c1.1 - c0.1 + 1) > 400 {
+                        continue; // huge footprint: skip for collisions
+                    }
+                    let i = cell.buildings.len() as u32;
+                    for bx in c0.0..=c1.0 {
+                        for bz in c0.1..=c1.1 {
+                            cell.building_grid.entry((bx, bz)).or_default().push(i);
+                        }
+                    }
+                    cell.buildings.push(b.ring.clone());
+                }
+                let mut best: Option<(f32, Vec2, f32)> = None;
+                for r in &map.roads {
+                    let half = r.width * 0.5;
+                    for s in r.pts.windows(2) {
+                        let (a, b) = (s[0], s[1]);
+                        let i = cell.roads.len() as u32;
+                        cell.roads.push((a, b, half));
+                        let (lo, hi) = (a.min(b) - Vec2::splat(half + 1.0), a.max(b) + Vec2::splat(half + 1.0));
+                        let (c0, c1) = (bucket(lo), bucket(hi));
+                        for bx in c0.0..=c1.0 {
+                            for bz in c0.1..=c1.1 {
+                                cell.road_grid.entry((bx, bz)).or_default().push(i);
+                            }
+                        }
+                        if r.class.drivable() && r.class != osm::RoadClass::Service {
+                            let mid = (a + b) * 0.5;
+                            let len = a.distance(b);
+                            // Prefer a straight-ish stretch near the middle of the cell.
+                            let score = mid.distance(centre) - len.min(40.0) * 0.5;
+                            if len > 8.0 && best.is_none_or(|(s, _, _)| score < s) {
+                                let d = b - a;
+                                best = Some((score, mid, f32::atan2(-d.x, -d.y)));
+                            }
+                        }
+                    }
+                }
+                cell.terrain = terrain;
+                let msg = format!("{} roads, {} buildings", map.roads.len(), map.buildings.len());
+                world2d.cells.insert((cx, cy), cell);
+
+                // The ground plane sits below the lowest loaded ground.
+                let low = world2d.cells.values().filter_map(|c| c.terrain.as_ref()).map(|t| t.min()).fold(f32::MAX, f32::min);
+                if let Ok(mut pt) = plane.single_mut() {
+                    pt.translation.y = if low < f32::MAX { low - 2.0 } else { 0.0 };
+                }
+
+                if !world2d.car_placed {
+                    if let Some((slat, slon, deg)) = world2d.start_req {
+                        world2d.spawn = Some((proj.project(slat, slon), -deg.to_radians()));
+                    } else if let Some((_, p, h)) = best {
+                        world2d.spawn = Some((p, h));
+                    } else {
+                        world2d.spawn = Some((centre, 0.0));
+                    }
+                    if let Ok((mut c, mut t)) = car.single_mut() {
+                        place_car(&world2d, &mut c, &mut t);
+                    }
+                    world2d.car_placed = true;
+                    world2d.last_cell = None;
+                }
+                drive_map_ready(true, &msg);
+            }
+        }
     }
 }
 
@@ -249,124 +468,25 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
         });
 }
 
-fn load_pending_map(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-    old: Query<Entity, With<MapEntity>>,
-    mut world2d: ResMut<World2d>,
-    mut car: Query<(&mut Car, &mut Transform), Without<GroundPlane>>,
-    mut plane: Query<&mut Transform, With<GroundPlane>>,
-) {
-    let Some(req) = PENDING_MAP.lock().unwrap().take() else { return };
-    let terrain_data = PENDING_TERRAIN.lock().unwrap().take();
-    let map = match osm::parse(&req.json, req.lat, req.lon) {
-        Ok(m) => m,
-        Err(e) => {
-            drive_map_ready(false, &e);
-            return;
-        }
-    };
-    for e in &old {
-        commands.entity(e).despawn();
-    }
-
-    let terrain = terrain_data.and_then(|d| terrain::Terrain::new(d, &osm::Projector::new(req.lat, req.lon)));
-    let built = mesh::build(&map, terrain.as_ref());
-    let mut add = |buf: mesh::MeshBuf, mat: StandardMaterial| {
-        if buf.is_empty() {
-            return;
-        }
-        commands.spawn((Mesh3d(meshes.add(buf.into_mesh())), MeshMaterial3d(mats.add(mat)), MapEntity));
-    };
-    let flat = |rough: f32| StandardMaterial {
-        base_color: Color::WHITE,
-        perceptual_roughness: rough,
-        cull_mode: None,
-        ..default()
-    };
-    if let Some(t) = &terrain {
-        add(t.mesh(&map), StandardMaterial { cull_mode: None, ..flat(1.0) });
-    }
-    if let Ok(mut pt) = plane.single_mut() {
-        pt.translation.y = if terrain.is_some() { -2.0 } else { 0.0 };
-    }
-    add(built.areas, flat(1.0));
-    add(built.roads, flat(0.95));
-    add(built.marks, flat(0.8));
-    add(built.buildings, StandardMaterial { double_sided: true, ..flat(0.9) });
-
-    // Collision and road lookups.
-    let mut w = World2d { loaded: true, lo: Vec2::splat(f32::MAX), hi: Vec2::splat(f32::MIN), terrain, ..default() };
-    for b in &map.buildings {
-        let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-        for p in &b.ring {
-            lo = lo.min(*p);
-            hi = hi.max(*p);
-        }
-        let (c0, c1) = (cell(lo), cell(hi));
-        if (c1.0 - c0.0 + 1) * (c1.1 - c0.1 + 1) > 400 {
-            continue; // huge footprint: skip for collisions
-        }
-        let i = w.buildings.len() as u32;
-        for cx in c0.0..=c1.0 {
-            for cz in c0.1..=c1.1 {
-                w.building_grid.entry((cx, cz)).or_default().push(i);
-            }
-        }
-        w.buildings.push(b.ring.clone());
-    }
-    let mut best: Option<(f32, Vec2, f32)> = None;
-    for r in &map.roads {
-        let half = r.width * 0.5;
-        for s in r.pts.windows(2) {
-            let (a, b) = (s[0], s[1]);
-            let i = w.roads.len() as u32;
-            w.roads.push((a, b, half));
-            let (lo, hi) = (a.min(b) - Vec2::splat(half + 1.0), a.max(b) + Vec2::splat(half + 1.0));
-            let (c0, c1) = (cell(lo), cell(hi));
-            for cx in c0.0..=c1.0 {
-                for cz in c0.1..=c1.1 {
-                    w.road_grid.entry((cx, cz)).or_default().push(i);
-                }
-            }
-            w.lo = w.lo.min(a.min(b));
-            w.hi = w.hi.max(a.max(b));
-            if r.class.drivable() && r.class != osm::RoadClass::Service {
-                let mid = (a + b) * 0.5;
-                let len = a.distance(b);
-                // Prefer a straight-ish stretch near the middle of the area.
-                let score = mid.length() - len.min(40.0) * 0.5;
-                if len > 8.0 && best.is_none_or(|(s, _, _)| score < s) {
-                    let d = b - a;
-                    best = Some((score, mid, f32::atan2(-d.x, -d.y)));
-                }
-            }
-        }
-    }
-    if let Some((slat, slon, deg)) = req.start {
-        w.spawn = osm::Projector::new(req.lat, req.lon).project(slat, slon);
-        w.spawn_heading = -deg.to_radians();
-        w.lo = w.lo.min(w.spawn);
-        w.hi = w.hi.max(w.spawn);
-    } else if let Some((_, p, h)) = best {
-        w.spawn = p;
-        w.spawn_heading = h;
-    }
-    let msg = format!("{} roads, {} buildings", map.roads.len(), map.buildings.len());
-    *world2d = w;
-    if let Ok((mut c, mut t)) = car.single_mut() {
-        place_car(&world2d, &mut c, &mut t);
-    }
-    drive_map_ready(true, &msg);
-}
-
 fn place_car(w: &World2d, car: &mut Car, t: &mut Transform) {
-    car.heading = w.spawn_heading;
+    let (p, heading) = w.spawn.unwrap_or((Vec2::ZERO, 0.0));
+    car.heading = heading;
     car.speed = 0.0;
     car.steer = 0.0;
-    t.translation = Vec3::new(w.spawn.x, w.ground(w.spawn), w.spawn.y);
+    t.translation = Vec3::new(p.x, w.ground(p), p.y);
     t.rotation = Quat::from_rotation_y(car.heading);
+}
+
+fn report_cell(mut world2d: ResMut<World2d>, car: Query<&Transform, With<Car>>) {
+    let Ok(t) = car.single() else { return };
+    if !world2d.car_placed {
+        return;
+    }
+    let c = world2d.cell_of(Vec2::new(t.translation.x, t.translation.z));
+    if world2d.last_cell != Some(c) {
+        world2d.last_cell = Some(c);
+        drive_cell(c.0, c.1);
+    }
 }
 
 fn ui_commands(
@@ -391,6 +511,31 @@ fn ui_commands(
             }
             UiCommand::Camera => cam.0 = (cam.0 + 1) % 3,
         }
+    }
+}
+
+/// Parses and meshes map data without the engine running; used to check data files.
+/// Uses the terrain set just before, if any. Returns a short summary, or the error.
+#[wasm_bindgen]
+pub fn check_map(json: String, lat: f64, lon: f64) -> String {
+    match osm::parse(&json, lat, lon) {
+        Ok(map) => {
+            let terrain = PENDING_TERRAIN.lock().unwrap().take()
+                .and_then(|d| terrain::Terrain::new(d, &osm::Projector::new(lat, lon)));
+            let m = mesh::build(&map, terrain.as_ref());
+            let big = Vec2::splat(1.0e7);
+            let ground_tris = terrain.as_ref().map_or(0, |t| t.mesh(&map, -big, big).idx.len() / 3);
+            format!(
+                "ground_tris={ground_tris} roads={} buildings={} areas={} road_tris={} building_tris={} mark_tris={}",
+                map.roads.len(),
+                map.buildings.len(),
+                map.areas.len(),
+                m.roads.idx.len() / 3,
+                m.buildings.idx.len() / 3,
+                m.marks.idx.len() / 3
+            )
+        }
+        Err(e) => format!("error: {e}"),
     }
 }
 
@@ -428,7 +573,7 @@ fn drive_car(
     }
 
     let pos = Vec2::new(t.translation.x, t.translation.z);
-    car.on_road = !world2d.loaded || world2d.on_road(pos);
+    car.on_road = !world2d.loaded() || world2d.on_road(pos);
     let top = if car.on_road { 38.0 } else { 14.0 };
 
     // Longitudinal.
@@ -477,25 +622,16 @@ fn drive_car(
     let next = pos + fwd * v * dt;
 
     // Bump off buildings: check the centre and the end of the car that leads.
-    let blocked = world2d.loaded && {
+    // The edge of the loaded cells is a wall until the next cell arrives.
+    let blocked = world2d.loaded() && {
         let lead = next + fwd * 2.0 * if v >= 0.0 { 1.0 } else { -1.0 };
-        world2d.inside_building(next) || world2d.inside_building(lead)
+        world2d.inside_building(next) || world2d.inside_building(lead) || world2d.cell_at(lead).is_none()
     };
     if blocked {
         v = -v * 0.25;
     } else {
         t.translation.x = next.x;
         t.translation.z = next.y;
-    }
-    // Stay inside the loaded area.
-    if world2d.loaded {
-        let p = Vec2::new(t.translation.x, t.translation.z);
-        let q = p.clamp(world2d.lo - Vec2::splat(40.0), world2d.hi + Vec2::splat(40.0));
-        if q != p {
-            t.translation.x = q.x;
-            t.translation.z = q.y;
-            v *= 0.5;
-        }
     }
     car.speed = v;
 
@@ -538,28 +674,4 @@ fn follow_camera(
     cam.translation.y = cam.translation.y.max(floor);
     let look = ct.translation + fwd * ahead + Vec3::Y * 1.0;
     cam.look_at(look, Vec3::Y);
-}
-
-/// Parses and meshes map data without the engine running; used to check data files.
-/// Returns a short summary, or the error.
-#[wasm_bindgen]
-pub fn check_map(json: String, lat: f64, lon: f64) -> String {
-    match osm::parse(&json, lat, lon) {
-        Ok(map) => {
-            let terrain = PENDING_TERRAIN.lock().unwrap().take()
-                .and_then(|d| terrain::Terrain::new(d, &osm::Projector::new(lat, lon)));
-            let m = mesh::build(&map, terrain.as_ref());
-            let ground_tris = terrain.as_ref().map_or(0, |t| t.mesh(&map).idx.len() / 3);
-            format!(
-                "ground_tris={ground_tris} roads={} buildings={} areas={} road_tris={} building_tris={} mark_tris={}",
-                map.roads.len(),
-                map.buildings.len(),
-                map.areas.len(),
-                m.roads.idx.len() / 3,
-                m.buildings.idx.len() / 3,
-                m.marks.idx.len() / 3
-            )
-        }
-        Err(e) => format!("error: {e}"),
-    }
 }

@@ -44,6 +44,10 @@ impl Terrain {
         })
     }
 
+    pub fn min(&self) -> f32 {
+        self.heights.iter().copied().fold(f32::MAX, f32::min)
+    }
+
     fn at(&self, i: usize, j: usize) -> f32 {
         self.heights[j * self.w + i]
     }
@@ -68,9 +72,22 @@ impl Terrain {
         Vec2::new(self.x0 + self.dx * i as f32, self.z0 + self.dz * j as f32)
     }
 
-    /// Ground mesh with grass, park and water colours painted onto its vertices, plus a skirt
-    /// around the edge so the area doesn't look like it floats.
-    pub fn mesh(&self, map: &MapData) -> MeshBuf {
+    /// Ground mesh over the part of the grid inside [lo, hi] (meters), with grass, park and
+    /// water colours painted onto its vertices, plus a skirt around the edge so the area doesn't
+    /// look like it floats. The grid may reach past [lo, hi] so that things on the edge have
+    /// heights; only the inside is drawn, so neighbouring cells meet without overlapping.
+    pub fn mesh(&self, map: &MapData, lo: Vec2, hi: Vec2) -> MeshBuf {
+        let full = self.mesh_full(map);
+        let ci = |x: f32| (((x - self.x0) / self.dx).round().max(0.0) as usize).min(self.w - 1);
+        let cj = |z: f32| (((z - self.z0) / self.dz).round().max(0.0) as usize).min(self.h - 1);
+        let (i0, i1, j0, j1) = (ci(lo.x), ci(hi.x), cj(lo.y), cj(hi.y));
+        if i1 <= i0 || j1 <= j0 {
+            return MeshBuf::default();
+        }
+        full.crop(self.w, i0, i1, j0, j1, self.min() - 3.0)
+    }
+
+    fn mesh_full(&self, map: &MapData) -> (Vec<Vec3>, Vec<Vec3>, Vec<[f32; 4]>) {
         let (w, h) = (self.w, self.h);
         let mut col = vec![[0.47f32, 0.55, 0.40, 1.0]; w * h];
         // Slight variation so open ground isn't one flat colour.
@@ -104,7 +121,8 @@ impl Terrain {
         paint(AreaKind::Park, [0.33, 0.52, 0.27, 1.0]);
         paint(AreaKind::Water, [0.22, 0.42, 0.66, 1.0]);
 
-        let mut m = MeshBuf::default();
+        let mut pos = Vec::with_capacity(w * h);
+        let mut nrm = Vec::with_capacity(w * h);
         for j in 0..h {
             for i in 0..w {
                 let p = self.pos(i, j);
@@ -112,36 +130,53 @@ impl Terrain {
                 let hr = self.at((i + 1).min(w - 1), j);
                 let hu = self.at(i, j.saturating_sub(1));
                 let hd = self.at(i, (j + 1).min(h - 1));
-                let n = Vec3::new(-(hr - hl) / (2.0 * self.dx), 1.0, -(hd - hu) / (2.0 * self.dz)).normalize();
-                m.push_vertex(Vec3::new(p.x, self.at(i, j), p.y), n, col[j * w + i]);
+                nrm.push(Vec3::new(-(hr - hl) / (2.0 * self.dx), 1.0, -(hd - hu) / (2.0 * self.dz)).normalize());
+                pos.push(Vec3::new(p.x, self.at(i, j), p.y));
             }
         }
-        for j in 0..h - 1 {
-            for i in 0..w - 1 {
-                let a = (j * w + i) as u32;
+        (pos, nrm, col)
+    }
+}
+
+trait Crop {
+    fn crop(self, w: usize, i0: usize, i1: usize, j0: usize, j1: usize, bottom: f32) -> MeshBuf;
+}
+
+impl Crop for (Vec<Vec3>, Vec<Vec3>, Vec<[f32; 4]>) {
+    fn crop(self, w: usize, i0: usize, i1: usize, j0: usize, j1: usize, bottom: f32) -> MeshBuf {
+        let (pos, nrm, col) = self;
+        let mut m = MeshBuf::default();
+        let cw = i1 - i0 + 1;
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let k = j * w + i;
+                m.push_vertex(pos[k], nrm[k], col[k]);
+            }
+        }
+        for j in 0..(j1 - j0) {
+            for i in 0..(cw - 1) {
+                let a = (j * cw + i) as u32;
                 let b = a + 1;
-                let c = a + w as u32;
+                let c = a + cw as u32;
                 let d = c + 1;
                 m.idx.extend_from_slice(&[a, c, b, b, c, d]);
             }
         }
-        // Skirt: drop the border down below the surrounding plain.
+        // Skirt: drop the border down below the lowest ground.
         let mut border: Vec<(usize, usize)> = Vec::new();
-        border.extend((0..w).map(|i| (i, 0)));
-        border.extend((1..h).map(|j| (w - 1, j)));
-        border.extend((0..w - 1).rev().map(|i| (i, h - 1)));
-        border.extend((0..h - 1).rev().map(|j| (0, j)));
-        border.push((0, 0));
+        border.extend((i0..=i1).map(|i| (i, j0)));
+        border.extend((j0 + 1..=j1).map(|j| (i1, j)));
+        border.extend((i0..i1).rev().map(|i| (i, j1)));
+        border.extend((j0..j1).rev().map(|j| (i0, j)));
         let skirt_col = [0.40, 0.45, 0.34, 1.0];
         for pair in border.windows(2) {
-            let (p, q) = (pair[0], pair[1]);
-            let (pp, qq) = (self.pos(p.0, p.1), self.pos(q.0, q.1));
-            let e = qq - pp;
-            let n = Vec3::new(e.y, 0.0, -e.x).normalize_or_zero();
-            let v0 = m.push_vertex(Vec3::new(pp.x, self.at(p.0, p.1), pp.y), n, skirt_col);
-            let v1 = m.push_vertex(Vec3::new(qq.x, self.at(q.0, q.1), qq.y), n, skirt_col);
-            let v2 = m.push_vertex(Vec3::new(qq.x, -3.0, qq.y), n, skirt_col);
-            let v3 = m.push_vertex(Vec3::new(pp.x, -3.0, pp.y), n, skirt_col);
+            let (p, q) = (pos[pair[0].1 * w + pair[0].0], pos[pair[1].1 * w + pair[1].0]);
+            let e = q - p;
+            let n = Vec3::new(e.z, 0.0, -e.x).normalize_or_zero();
+            let v0 = m.push_vertex(p, n, skirt_col);
+            let v1 = m.push_vertex(q, n, skirt_col);
+            let v2 = m.push_vertex(Vec3::new(q.x, bottom, q.z), n, skirt_col);
+            let v3 = m.push_vertex(Vec3::new(p.x, bottom, p.z), n, skirt_col);
             m.idx.extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
         }
         m

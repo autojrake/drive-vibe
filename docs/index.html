@@ -73,6 +73,9 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 
 #working{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:15;display:none;align-items:center;gap:14px;background:var(--panel);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:14px;padding:16px 20px;max-width:min(360px,86vw);box-shadow:0 10px 30px rgba(0,0,0,.35)}
 #working.on{display:flex}
+#bg{position:fixed;left:50%;transform:translateX(-50%);top:calc(max(10px,env(safe-area-inset-top)) + 118px);z-index:5;display:none;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:6px 12px 6px 8px;font-size:13px;pointer-events:none}
+#bg.on{display:flex}
+#bgspin{width:16px;height:16px;border-radius:50%;border:3px solid rgba(255,255,255,.25);border-top-color:var(--accent);animation:spin .8s linear infinite}
 #spin{flex:none;width:34px;height:34px;border-radius:50%;border:4px solid rgba(255,255,255,.2);border-top-color:var(--accent);animation:spin .8s linear infinite}
 #worktxt{font-weight:600}
 #workstep{display:block;font-weight:400;font-size:13px;color:var(--muted);margin-top:2px}
@@ -105,10 +108,10 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
       <button class="btn go" type="submit">Go</button>
     </form>
     <div id="more">
-      <select id="size" aria-label="Area size">
-        <option value="400">Small area</option>
-        <option value="650" selected>Medium area</option>
-        <option value="900">Large area</option>
+      <select id="size" aria-label="Size of each map piece">
+        <option value="400">Small pieces</option>
+        <option value="560" selected>Medium pieces</option>
+        <option value="800">Large pieces</option>
       </select>
       <button class="btn" id="filebtn" type="button">Load map file</button>
       <button class="btn" id="samplebtn" type="button">Home map</button>
@@ -120,6 +123,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
   </div>
 </div>
 
+<div id="bg" role="status" aria-live="polite"><div id="bgspin"></div><span id="bgtxt"></span></div>
 <div id="working" role="status" aria-live="polite"><div id="spin"></div><div><span id="worktxt">Working…</span><span id="workstep"></span></div></div>
 
 <div id="hud">
@@ -147,7 +151,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 </div>
 
 <script type="module">
-import init, { run_game, load_map, load_map_at, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js";
+import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js";
 
 const $ = (id) => document.getElementById(id);
 const msg = (html) => { $("msg").innerHTML = html; };
@@ -171,17 +175,25 @@ window.driveHud = (kmh, onRoad) => {
   if (v !== lastSpd) { $("spd").textContent = v; lastSpd = v; }
   if (onRoad !== lastRoad) { $("offroad").style.visibility = onRoad ? "hidden" : "visible"; lastRoad = onRoad; }
 };
-let readyResolve = null;
-window.driveMapReady = (ok, text) => {
-  if (readyResolve) { readyResolve({ ok, text }); readyResolve = null; }
-};
+// The game answers each map piece it's given, in order.
+const readyQueue = [];
+window.driveMapReady = (ok, text) => { readyQueue.shift()?.({ ok, text }); };
+const waitReady = () => new Promise((res) => readyQueue.push(res));
+function showCredit(terrain) {
+  $("elev").hidden = !terrain;
+  if (terrain) { $("elevlink").textContent = terrain.credit || "USGS 3DEP"; $("elevlink").href = terrain.creditUrl || "https://www.usgs.gov/3d-elevation-program"; }
+}
+function passTerrain(t) {
+  if (t) set_terrain(t.heights, t.w, t.h, t.south, t.west, t.north, t.east);
+  else clear_terrain();
+}
+// Loads one whole map (home map, map files). Stops any piece-by-piece loading.
 function sendMap(doc, lat, lon, start, terrain) {
+  stopStreaming();
   return new Promise((res) => {
-    readyResolve = res;
-    if (terrain) set_terrain(terrain.heights, terrain.w, terrain.h, terrain.south, terrain.west, terrain.north, terrain.east);
-    else clear_terrain();
-    $("elev").hidden = !terrain;
-    if (terrain) { $("elevlink").textContent = terrain.credit || "USGS 3DEP"; $("elevlink").href = terrain.creditUrl || "https://www.usgs.gov/3d-elevation-program"; }
+    readyQueue.push(res);
+    passTerrain(terrain);
+    showCredit(terrain);
     const json = typeof doc === "string" ? doc : JSON.stringify(doc);
     if (start) load_map_at(json, lat, lon, start.lat, start.lon, start.heading);
     else load_map(json, lat, lon);
@@ -231,7 +243,11 @@ function bbox(lat, lon, r) {
 }
 
 async function fetchArea(lat, lon, r) {
-  const b = bbox(lat, lon, r);
+  const d = r / 111132, e = r / (111320 * Math.cos(lat * Math.PI / 180));
+  return fetchBox(lat - d, lon - e, lat + d, lon + e);
+}
+async function fetchBox(south, west, north, east) {
+  const b = [south, west, north, east].map((v) => v.toFixed(6)).join(",");
   const q = `[out:json][timeout:40];(way["highway"](${b});way["building"](${b});relation["building"](${b});way["natural"="water"](${b});relation["natural"="water"](${b});way["leisure"~"^(park|garden|pitch)$"](${b});way["landuse"~"^(grass|forest|meadow|recreation_ground|village_green|reservoir)$"](${b}););(._;>;);out body qt;`;
   let lastErr;
   for (const url of OVERPASS) {
@@ -283,11 +299,8 @@ async function terrainTile(z, x, y) {
   }
   return tileCache.get(key);
 }
-// Returns a grid of heights over [south, west, north, east] (corner points included).
-async function fetchTerrain(south, west, north, east) {
-  const latMid = (south + north) / 2;
-  const wM = (east - west) * 111320 * Math.cos(latMid * Math.PI / 180), hM = (north - south) * 111132;
-  if (!(wM > 50 && hM > 50) || wM > 20000 || hM > 20000) return null;
+// Fetches the tiles covering [south, west, north, east]; returns a height lookup (lat, lon) -> m.
+async function terrainSampler(south, west, north, east) {
   const tx = (lon, z) => (lon + 180) / 360 * 2 ** z;
   const ty = (lat, z) => { const r = lat * Math.PI / 180; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z; };
   let z = 14;
@@ -307,6 +320,15 @@ async function fetchTerrain(south, west, north, east) {
     const a = px(ix, iy) * (1 - ax) + px(ix + 1, iy) * ax, b = px(ix, iy + 1) * (1 - ax) + px(ix + 1, iy + 1) * ax;
     return a * (1 - ay) + b * ay;
   };
+  return sample;
+}
+const TERRAIN_CREDIT = { credit: "Terrain Tiles (AWS Open Data)", creditUrl: "https://github.com/tilezen/joerd/blob/master/docs/attribution.md" };
+// Returns a grid of heights over [south, west, north, east] (corner points included).
+async function fetchTerrain(south, west, north, east) {
+  const latMid = (south + north) / 2;
+  const wM = (east - west) * 111320 * Math.cos(latMid * Math.PI / 180), hM = (north - south) * 111132;
+  if (!(wM > 50 && hM > 50) || wM > 20000 || hM > 20000) return null;
+  const sample = await terrainSampler(south, west, north, east);
   const w = Math.max(16, Math.min(480, Math.round(wM / 8) + 1)), h = Math.max(16, Math.min(480, Math.round(hM / 8) + 1));
   const heights = new Float32Array(w * h);
   let min = Infinity;
@@ -319,7 +341,7 @@ async function fetchTerrain(south, west, north, east) {
     }
   }
   for (let k = 0; k < heights.length; k++) heights[k] -= min;
-  return { heights, w, h, south, west, north, east, credit: "Terrain Tiles (AWS Open Data)", creditUrl: "https://github.com/tilezen/joerd/blob/master/docs/attribution.md" };
+  return { heights, w, h, south, west, north, east, ...TERRAIN_CREDIT };
 }
 function boxAround(lat, lon, r) {
   const dLat = r / 111132, dLon = r / (111320 * Math.cos(lat * Math.PI / 180));
@@ -328,26 +350,125 @@ function boxAround(lat, lon, r) {
 const terrainOrFlat = (box) => fetchTerrain(...box).catch((e) => { console.warn("no terrain", e); return null; });
 const terrainCache = new Map();
 
+// ---------- Searched places load piece by piece ----------
+// The map is split into square pieces ("cells") centred on the chosen spot. The middle cell loads
+// first; then its 4 side neighbours, then its 4 corners, in the background. As the car drives
+// into another cell, that cell's missing neighbours load the same way, and cells more than two
+// away are dropped to save memory. Ground heights use one shared 8 m lattice, so hills line up
+// exactly where cells meet.
+const STEP = 8, MARGIN = 128, KEEP = 2;
+let world = null, gen = 0;
+function stopStreaming() { world = null; gen++; bgStatus(); }
+function bgStatus() {
+  const n = world ? world.queue.length + (world.running ? 1 : 0) : 0;
+  $("bg").classList.toggle("on", n > 0);
+  $("bgtxt").textContent = n ? `Loading nearby streets (${n} to go)` : "";
+}
+function cellBox(w, cx, cy, extra) {
+  // Same projection as the game: x east, z south, meters from the world's centre.
+  const half = w.size / 2 + extra;
+  const x0 = cx * w.size - half, x1 = cx * w.size + half, z0 = cy * w.size - half, z1 = cy * w.size + half;
+  return { x0, x1, z0, z1, south: w.lat0 - z1 / w.kz, north: w.lat0 - z0 / w.kz, west: w.lon0 + x0 / w.kx, east: w.lon0 + x1 / w.kx };
+}
+async function cellTerrain(w, cx, cy) {
+  const b = cellBox(w, cx, cy, MARGIN);
+  const sample = await terrainSampler(b.south, b.west, b.north, b.east);
+  const nw = Math.round((b.x1 - b.x0) / STEP) + 1, nh = Math.round((b.z1 - b.z0) / STEP) + 1;
+  const heights = new Float32Array(nw * nh);
+  let min = Infinity;
+  for (let j = 0; j < nh; j++) {
+    const lat = w.lat0 - (b.z0 + j * STEP) / w.kz;
+    for (let i = 0; i < nw; i++) {
+      const v = Math.max(-10, sample(lat, w.lon0 + (b.x0 + i * STEP) / w.kx));
+      heights[j * nw + i] = v; if (v < min) min = v;
+    }
+  }
+  if (w.base == null) w.base = min;
+  for (let k = 0; k < heights.length; k++) heights[k] -= w.base;
+  return { heights, w: nw, h: nh, south: b.south, west: b.west, north: b.north, east: b.east, ...TERRAIN_CREDIT };
+}
+async function loadCell(w, cx, cy) {
+  const b = cellBox(w, cx, cy, 0);
+  const terrainJob = cellTerrain(w, cx, cy).catch((e) => { console.warn("no terrain", e); return null; });
+  let doc, err;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { doc = await fetchBox(b.south, b.west, b.north, b.east); break; }
+    catch (e) { err = e; await new Promise((r) => setTimeout(r, 2500 * (attempt + 1))); }
+  }
+  if (!doc) throw err;
+  const terrain = await terrainJob;
+  return { doc, terrain };
+}
+async function addLoadedCell(cx, cy, data) {
+  passTerrain(data.terrain);
+  const ready = waitReady();
+  add_cell(cx, cy, JSON.stringify(data.doc));
+  return ready;
+}
+function plan(cx, cy) {
+  const w = world; if (!w) return;
+  // Drop far cells.
+  for (const [key] of w.cells) {
+    const [x, y] = key.split(",").map(Number);
+    if (Math.max(Math.abs(x - cx), Math.abs(y - cy)) > KEEP) { w.cells.delete(key); remove_cell(x, y); }
+  }
+  // Sides first, then corners.
+  const order = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+  w.queue = order.map(([dx, dy]) => [cx + dx, cy + dy]).filter(([x, y]) => !w.cells.has(`${x},${y}`));
+  bgStatus();
+  pump();
+}
+async function pump() {
+  const w = world; if (!w || w.running) return;
+  w.running = true;
+  try {
+    while (world === w && w.queue.length) {
+      const [cx, cy] = w.queue.shift();
+      const key = `${cx},${cy}`;
+      if (w.cells.has(key)) continue;
+      w.cells.set(key, "loading");
+      bgStatus();
+      try {
+        const data = await loadCell(w, cx, cy);
+        if (world !== w) return;
+        if (!w.cells.has(key)) continue; // dropped while it loaded: the car is far away now
+        await addLoadedCell(cx, cy, data);
+        w.cells.set(key, "loaded");
+      } catch (e) {
+        console.warn("cell", key, e);
+        w.cells.delete(key);
+        if (world === w) { msg("Some nearby streets didn't load. They'll be tried again when you drive closer."); }
+      }
+    }
+  } finally { w.running = false; bgStatus(); }
+}
+window.driveCell = (cx, cy) => { if (world) plan(cx, cy); };
+
 async function loadPlace(lat, lon, label) {
   if (busy) return;
   busy = true;
-  const r = +$("size").value;
-  const key = `${lat.toFixed(5)},${lon.toFixed(5)},${r}`;
+  stopStreaming();
+  const size = +$("size").value;
+  const phi = lat * Math.PI / 180;
+  const w = world = { lat0: lat, lon0: lon, size, kz: 111132.92 - 559.82 * Math.cos(2 * phi), kx: 111412.84 * Math.cos(phi), base: null, cells: new Map(), queue: [], running: false };
   try {
     msg("");
-    work(`Loading ${label}`, "Downloading streets and buildings…");
-    if (!terrainCache.has(key)) terrainCache.set(key, terrainOrFlat(boxAround(lat, lon, r + 150)));
-    let doc = cache.get(key);
-    if (!doc) { doc = await fetchArea(lat, lon, r); cache.set(key, doc); }
-    work(`Loading ${label}`, "Getting ground heights…");
-    const terrain = await terrainCache.get(key);
+    work(`Loading ${label}`, "Downloading streets, buildings and hills…");
+    w.cells.set("0,0", "loading");
+    const data = await loadCell(w, 0, 0);
+    if (world !== w) return;
     work(`Loading ${label}`, "Building roads and buildings…");
     await nextFrame();
-    const out = await sendMap(doc, lat, lon, null, terrain);
-    msg(out.ok ? `Driving in <b>${esc(label)}</b>: ${esc(out.text)}${terrain ? "" : ", flat (no height data reached)"}.` : esc(out.text));
+    begin_world(lat, lon, size);
+    showCredit(data.terrain);
+    const out = await addLoadedCell(0, 0, data);
+    w.cells.set("0,0", "loaded");
+    msg(out.ok ? `Driving in <b>${esc(label)}</b>. Nearby streets keep loading as you drive${data.terrain ? "" : " (flat: no height data reached)"}.` : esc(out.text));
     if (out.ok) focusGame();
+    // The game reports the car's cell once it's placed, which starts the neighbours loading.
   } catch (e) {
     console.warn(e);
+    if (world === w) stopStreaming();
     msg(offlineHelp);
   } finally { busy = false; work(null); }
 }
