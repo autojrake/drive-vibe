@@ -16,10 +16,12 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
    diagonally at a corner loads the corner piece). When a download slot opens, the piece the car is
    heading into goes first, and any other queued piece the car no longer faces is dropped when its
    turn comes. Pieces more than two away are unloaded. The edge of what's loaded acts as a wall
-   until the next piece arrives. Map data comes from the public Overpass server at
-   overpass.private.coffee. It gives one visitor only a couple of query slots, so the game sends
-   one request at a time and rests the server for 5 to 60 seconds after it answers "busy"
-   (429/504) or runs out of time. Search uses Nominatim for search and the Overpass API (overpass.private.coffee) for
+   until the next piece arrives. Map data comes from public Overpass servers, each of which can be
+   switched on or off under **Servers** in the menu (saved in the browser; at least one stays on):
+   overpass.private.coffee, VK Maps (maps.vk.com/osm/tools/overpass/api/interpreter) and
+   dresel.systems (ovp.dresel.systems/api-na/interpreter). Each gives one visitor only a couple of
+   query slots, so the game sends at most one request at a time to each server that's on, and
+   rests a server for 5 to 60 seconds after it answers "busy" (429/504) or runs out of time. Search uses Nominatim for search and the Overpass servers above for
    map data. Works wherever the page is hosted on a normal website or a local server.
    The Claude artifact preview blocks outside network requests, so search fails there.
 2. **Load map file**: on openstreetmap.org, move to an area, choose Export, then Export again to

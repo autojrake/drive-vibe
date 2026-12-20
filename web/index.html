@@ -36,6 +36,12 @@ button{cursor:pointer}
 #msg b{color:var(--ink)}
 #msg a{color:#ffd34d}
 #hide{display:none}
+#srvpanel{margin:8px 0 0;border:1px solid var(--line);border-radius:9px;padding:6px 10px 8px}
+#srvpanel legend{font-size:13px;font-weight:600;padding:0 4px}
+#srvlist label{display:flex;align-items:center;gap:10px;min-height:40px;font-size:15px;cursor:pointer}
+#srvlist input{width:20px;height:20px;accent-color:var(--accent)}
+#srvnote{margin:4px 0 0;font-size:13px;color:var(--muted)}
+#srvnote.warn{color:#ffd34d}
 .ver{font-size:12px;color:var(--muted);opacity:.8;margin-left:auto;padding:0 4px;white-space:nowrap}
 #loader .ver{margin:0;padding:0}
 
@@ -96,7 +102,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 <div id="loader">
   <div>
     <h1>Drive Vibe</h1>
-    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v9</span></p>
+    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v10</span></p>
     <div id="prog"><div id="progbar"></div></div>
     <div id="progtxt">Loading the game…</div>
   </div>
@@ -117,10 +123,16 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
       </select>
       <button class="btn" id="filebtn" type="button">Load map file</button>
       <button class="btn" id="samplebtn" type="button">Home map</button>
+      <button class="btn" id="srvbtn" type="button" aria-expanded="false" aria-controls="srvpanel">Servers</button>
       <button class="btn" id="hidebtn" type="button" aria-expanded="true">Hide</button>
-      <span class="ver" title="Drive Vibe version">v9</span>
+      <span class="ver" title="Drive Vibe version">v10</span>
       <input id="file" type="file" accept=".osm,.xml,.json,application/json,text/xml" hidden>
     </div>
+    <fieldset id="srvpanel" hidden>
+      <legend>Map data servers</legend>
+      <div id="srvlist"></div>
+      <p id="srvnote">Pieces download from the servers that are on, one at a time from each. Saved in this browser.</p>
+    </fieldset>
     <ul id="results"></ul>
     <p id="msg"></p>
   </div>
@@ -154,7 +166,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 </div>
 
 <script type="module">
-import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=9";
+import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=10";
 
 const $ = (id) => document.getElementById(id);
 const msg = (html) => { $("msg").innerHTML = html; };
@@ -231,22 +243,60 @@ let hidden = false;
 $("hidebtn").addEventListener("click", () => {
   hidden = !hidden;
   for (const id of ["searchrow", "results", "msg"]) $(id).style.display = hidden ? "none" : "";
-  for (const id of ["size", "filebtn", "samplebtn"]) $(id).style.display = hidden ? "none" : "";
+  for (const id of ["size", "filebtn", "samplebtn", "srvbtn"]) $(id).style.display = hidden ? "none" : "";
+  if (hidden) { $("srvpanel").hidden = true; $("srvbtn").setAttribute("aria-expanded", "false"); }
   $("hidebtn").textContent = hidden ? "Find a place" : "Hide";
   $("hidebtn").setAttribute("aria-expanded", String(!hidden));
 });
 function focusGame() { if (!isTouch) $("game").focus(); }
 
+
 // ---------- Map data ----------
-// Map data comes from the private.coffee public Overpass server. A public Overpass server gives
-// one visitor only a couple of query "slots", and answers 429 (too many requests) or 504 (busy)
-// when they're used up. So the game sends one request at a time, and rests the server for a
-// while after it says it's busy. More servers can be added to this list.
+// Map data comes from public Overpass servers, which the player can switch on and off under
+// "Servers" (saved in this browser). A public Overpass server gives one visitor only a couple of
+// query "slots", and answers 429 (too many requests) or 504 (busy) when they're used up. So the
+// game sends at most one request at a time to each server that's on, and rests a server for a
+// while after it says it's busy.
 const SERVERS = [
-  "https://overpass.private.coffee/api/interpreter",
-].map((url) => ({ url, busy: false, until: 0, strikes: 0 }));
-let serverWait = false; // true while every server is resting
+  { name: "private.coffee", url: "https://overpass.private.coffee/api/interpreter" },
+  { name: "VK Maps", url: "https://maps.vk.com/osm/tools/overpass/api/interpreter" },
+  { name: "dresel.systems (North America)", url: "https://ovp.dresel.systems/api-na/interpreter" },
+].map((x) => ({ ...x, on: true, busy: false, until: 0, strikes: 0 }));
+try {
+  const saved = JSON.parse(localStorage.getItem("dv-servers") || "{}");
+  for (const x of SERVERS) if (typeof saved[x.url] === "boolean") x.on = saved[x.url];
+} catch {}
+if (!SERVERS.some((x) => x.on)) SERVERS[0].on = true;
+const liveServers = () => SERVERS.filter((x) => x.on);
+let serverWait = false; // true while every server that's on is resting
 function setServerWait(v) { if (serverWait !== v) { serverWait = v; bgStatus(); } }
+
+// ---------- Map server switches ----------
+const srvNote = $("srvnote").textContent;
+function drawServers() {
+  $("srvlist").innerHTML = SERVERS.map((x, i) =>
+    `<label><input type="checkbox" id="srv${i}" data-i="${i}"${x.on ? " checked" : ""}> ${esc(x.name)}</label>`).join("");
+}
+drawServers();
+$("srvlist").addEventListener("change", (e) => {
+  const box = e.target.closest("input[data-i]"); if (!box) return;
+  const x = SERVERS[+box.dataset.i];
+  if (!box.checked && liveServers().length === 1 && x.on) {
+    box.checked = true;
+    $("srvnote").textContent = "At least one server has to stay on, or no streets can load.";
+    $("srvnote").classList.add("warn");
+    return;
+  }
+  x.on = box.checked;
+  $("srvnote").textContent = srvNote; $("srvnote").classList.remove("warn");
+  try { localStorage.setItem("dv-servers", JSON.stringify(Object.fromEntries(SERVERS.map((s) => [s.url, s.on])))); } catch {}
+  pump();
+});
+$("srvbtn").addEventListener("click", () => {
+  const open = $("srvpanel").hidden;
+  $("srvpanel").hidden = !open;
+  $("srvbtn").setAttribute("aria-expanded", String(open));
+});
 const cache = new Map();
 let busy = false;
 
@@ -261,9 +311,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function acquireServer(onWait) {
   for (;;) {
     const now = Date.now();
-    const free = SERVERS.filter((x) => !x.busy && x.until <= now).sort((a, b) => a.strikes - b.strikes);
+    const free = liveServers().filter((x) => !x.busy && x.until <= now).sort((a, b) => a.strikes - b.strikes);
     if (free.length) { setServerWait(false); onWait?.(false); free[0].busy = true; return free[0]; }
-    if (SERVERS.every((x) => x.busy || x.until > now)) { setServerWait(SERVERS.every((x) => x.until > now)); onWait?.(true); }
+    if (liveServers().every((x) => x.busy || x.until > now)) { setServerWait(liveServers().every((x) => x.until > now)); onWait?.(true); }
     await sleep(300);
   }
 }
@@ -308,7 +358,7 @@ async function fetchBox(south, west, north, east, onBytes, onWait) {
       lastErr = e;
       if (e.name === "AbortError") { server.strikes++; rest(server, 30000); } // its slot may still be in use
       else if (!(e instanceof Busy)) { server.strikes++; rest(server, 8000); tries++; }
-      else if (SERVERS.every((x) => x.until > Date.now())) tries += 0.25; // everyone busy: count slowly
+      else if (liveServers().every((x) => x.until > Date.now())) tries += 0.25; // all busy: count slowly
     } finally {
       clearTimeout(timer);
       server.busy = false;
@@ -421,7 +471,7 @@ function stopStreaming() { world = null; gen++; bgStatus(); }
 function bgStatus() {
   const n = world ? world.queue.length + world.running : 0;
   $("bg").classList.toggle("on", n > 0);
-  $("bgtxt").textContent = !n ? "" : serverWait ? `Map server busy, waiting to load nearby streets (${n} to go)` : `Loading nearby streets (${n} to go)`;
+  $("bgtxt").textContent = !n ? "" : serverWait ? `Map servers busy, waiting to load nearby streets (${n} to go)` : `Loading nearby streets (${n} to go)`;
 }
 function cellBox(w, cx, cy, extra) {
   // Same projection as the game: x east, z south, meters from the world's centre.
@@ -524,10 +574,9 @@ window.drivePose = (x, z, h) => {
   pump();
 };
 // One piece downloads at a time per map server; the game builds each as it arrives.
-const WORKERS = SERVERS.length;
 function pump() {
   const w = world; if (!w) return;
-  while (w.running < WORKERS && w.queue.length) worker(w, w.running++);
+  while (w.running < liveServers().length && w.queue.length) worker(w, w.running++);
 }
 async function worker(w, slot) {
   try {
@@ -568,7 +617,7 @@ async function loadPlace(lat, lon, label) {
     w.cells.set("0,0", "loading");
     const data = await loadCell(w, 0, 0,
       (got) => { $("workstep").textContent = `Downloading streets and buildings… ${(got / 1e6).toFixed(1)} MB`; },
-      (waiting) => { $("workstep").textContent = waiting ? "The map server is busy. Waiting a moment…" : "Downloading streets, buildings and hills…"; });
+      (waiting) => { $("workstep").textContent = waiting ? "The map servers are busy. Waiting a moment…" : "Downloading streets, buildings and hills…"; });
     if (world !== w) return;
     work(`Loading ${label}`, "Building roads and buildings…");
     await nextFrame();
@@ -732,7 +781,7 @@ let bundled;
 async function bundledSample() {
   if (bundled !== undefined) return bundled;
   try {
-    const res = await fetch("./sample.json?v=9");
+    const res = await fetch("./sample.json?v=10");
     if (!res.ok) throw 0;
     const text = await res.text();
     const head = JSON.parse(text.slice(0, text.indexOf(',"elements"')) + "}");
@@ -740,7 +789,7 @@ async function bundledSample() {
     const tr = head.terrain;
     if (tr) {
       try {
-        const r = await fetch("./" + tr.file + "?v=9");
+        const r = await fetch("./" + tr.file + "?v=10");
         if (!r.ok) throw 0;
         const bin = atob((await r.json()).data);
         const bytes = new Uint8Array(bin.length);
@@ -783,7 +832,7 @@ async function boot() {
     return;
   }
   try {
-    const res = await fetch("./drive_vibe_bg.wasm?v=9");
+    const res = await fetch("./drive_vibe_bg.wasm?v=10");
     if (!res.ok) throw new Error(`game file answered ${res.status}`);
     const total = +res.headers.get("content-length") || 0;
     const reader = res.body.getReader(); const parts = []; let got = 0;
