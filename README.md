@@ -14,7 +14,10 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
    in the menu). The piece around the chosen spot loads first, then its 4 side neighbours, then its
    4 corners, in the background. As you drive into another piece, its missing neighbours load the
    same way, and pieces more than two away are dropped. The edge of what's loaded acts as a wall
-   until the next piece arrives. Search uses Nominatim for search and the Overpass API for
+   until the next piece arrives. Map data comes from three public Overpass servers
+   (overpass-api.de, overpass.private.coffee, overpass.kumi.systems). Each gives one visitor only a
+   couple of query slots, so the game sends at most one request at a time to each, and rests a
+   server for 5 to 60 seconds after it answers "busy" (429/504) or runs out of time. Search uses Nominatim for search and the Overpass API for
    map data. Works wherever the page is hosted on a normal website or a local server.
    The Claude artifact preview blocks outside network requests, so search fails there.
 2. **Load map file**: on openstreetmap.org, move to an area, choose Export, then Export again to
