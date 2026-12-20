@@ -129,6 +129,10 @@ extern "C" {
     /// Called when the car moves into another cell.
     #[wasm_bindgen(js_namespace = window, js_name = driveCell)]
     fn drive_cell(cx: i32, cy: i32);
+    /// Called a few times a second with the car's spot (meters, x east, z south of the
+    /// world's centre) and heading (radians; the car faces (-sin h, -cos h)).
+    #[wasm_bindgen(js_namespace = window, js_name = drivePose)]
+    fn drive_pose(x: f32, z: f32, heading: f32);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -137,6 +141,8 @@ fn drive_hud(_: f32, _: bool) {}
 fn drive_map_ready(_: bool, _: &str) {}
 #[cfg(not(target_arch = "wasm32"))]
 fn drive_cell(_: i32, _: i32) {}
+#[cfg(not(target_arch = "wasm32"))]
+fn drive_pose(_: f32, _: f32, _: f32) {}
 
 // ---------- Game ----------
 
@@ -477,10 +483,20 @@ fn place_car(w: &World2d, car: &mut Car, t: &mut Transform) {
     t.rotation = Quat::from_rotation_y(car.heading);
 }
 
-fn report_cell(mut world2d: ResMut<World2d>, car: Query<&Transform, With<Car>>) {
-    let Ok(t) = car.single() else { return };
+fn report_cell(
+    time: Res<Time>,
+    mut since: Local<f32>,
+    mut world2d: ResMut<World2d>,
+    car: Query<(&Car, &Transform)>,
+) {
+    let Ok((car, t)) = car.single() else { return };
     if !world2d.car_placed {
         return;
+    }
+    *since += time.delta_secs();
+    if *since >= 0.2 {
+        *since = 0.0;
+        drive_pose(t.translation.x, t.translation.z, car.heading);
     }
     let c = world2d.cell_of(Vec2::new(t.translation.x, t.translation.z));
     if world2d.last_cell != Some(c) {

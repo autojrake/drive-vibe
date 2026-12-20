@@ -407,10 +407,12 @@ const terrainCache = new Map();
 
 // ---------- Searched places load piece by piece ----------
 // The map is split into square pieces ("cells") centred on the chosen spot. The middle cell loads
-// first; then its 4 side neighbours, then its 4 corners, in the background. As the car drives
-// into another cell, that cell's missing neighbours load the same way, and cells more than two
-// away are dropped to save memory. Ground heights use one shared 8 m lattice, so hills line up
-// exactly where cells meet.
+// first, and nothing else until the car heads for an edge: a cell is queued once the point half a
+// cell ahead of the car, along the way it faces, lands in it. That covers corners too: driving
+// diagonally at a corner reaches into the corner cell. When a download slot opens, the cell the car
+// is heading into now goes first; any other queued cell the car no longer faces is dropped when
+// its turn comes. Cells more than two away are dropped to save memory. Ground heights use one
+// shared 8 m lattice, so hills line up exactly where cells meet.
 const STEP = 8, MARGIN = 128, KEEP = 2;
 let world = null, gen = 0;
 function stopStreaming() { world = null; gen++; bgStatus(); }
@@ -472,12 +474,53 @@ function plan(cx, cy) {
     const [x, y] = key.split(",").map(Number);
     if (Math.max(Math.abs(x - cx), Math.abs(y - cy)) > KEEP) { w.cells.delete(key); remove_cell(x, y); }
   }
-  // Sides first, then corners.
-  const order = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
-  w.queue = order.map(([dx, dy]) => [cx + dx, cy + dy]).filter(([x, y]) => !w.cells.has(`${x},${y}`));
+  w.queue = w.queue.filter(([x, y]) => Math.max(Math.abs(x - cx), Math.abs(y - cy)) <= KEEP);
+  bgStatus();
+}
+const cellOf = (w, x, z) => [Math.round(x / w.size), Math.round(z / w.size)];
+const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+// The cell half a cell ahead of the car, if it isn't the car's own cell.
+function cellAhead(w) {
+  const p = w.pose; if (!p) return null;
+  const fx = -Math.sin(p.h), fz = -Math.cos(p.h), d = w.size / 2;
+  const here = cellOf(w, p.x, p.z), ahead = cellOf(w, p.x + fx * d, p.z + fz * d);
+  return same(here, ahead) ? null : ahead;
+}
+// Whether the line ahead of the car, out to one cell, passes through this cell.
+function facing(w, cell) {
+  const p = w.pose; if (!p) return true;
+  const fx = -Math.sin(p.h), fz = -Math.cos(p.h);
+  for (let k = 1; k <= 8; k++) {
+    const d = w.size * k / 8;
+    if (same(cellOf(w, p.x + fx * d, p.z + fz * d), cell)) return true;
+  }
+  return false;
+}
+// Picks the next cell to download: the one ahead of the car first, then the queue in order,
+// dropping cells the car no longer faces.
+function nextCell(w) {
+  const ahead = cellAhead(w);
+  if (ahead) {
+    const i = w.queue.findIndex((c) => same(c, ahead));
+    if (i >= 0) return w.queue.splice(i, 1)[0];
+  }
+  while (w.queue.length) {
+    const c = w.queue.shift();
+    if (facing(w, c)) return c;
+  }
+  return null;
+}
+window.drivePose = (x, z, h) => {
+  const w = world; if (!w) return;
+  w.pose = { x, z, h };
+  const ahead = cellAhead(w);
+  if (!ahead) return;
+  const key = `${ahead[0]},${ahead[1]}`;
+  if (w.cells.has(key) || w.queue.some((c) => same(c, ahead))) return;
+  w.queue.push(ahead);
   bgStatus();
   pump();
-}
+};
 // Two pieces download at a time, one from each map server; the game builds them as they arrive.
 const WORKERS = SERVERS.length;
 function pump() {
@@ -487,7 +530,9 @@ function pump() {
 async function worker(w, slot) {
   try {
     while (world === w && w.queue.length) {
-      const [cx, cy] = w.queue.shift();
+      const next = nextCell(w);
+      if (!next) break;
+      const [cx, cy] = next;
       const key = `${cx},${cy}`;
       if (w.cells.has(key)) continue;
       w.cells.set(key, "loading");
@@ -531,7 +576,7 @@ async function loadPlace(lat, lon, label) {
     w.cells.set("0,0", "loaded");
     msg(out.ok ? `Driving in <b>${esc(label)}</b>. Nearby streets keep loading as you drive${data.terrain ? "" : " (flat: no height data reached)"}.` : esc(out.text));
     if (out.ok) focusGame();
-    // The game reports the car's cell once it's placed, which starts the neighbours loading.
+    // Neighbouring cells load as the car nears them (drivePose).
   } catch (e) {
     console.warn(e);
     if (world === w) stopStreaming();

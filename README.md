@@ -11,9 +11,11 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
 
 ## Getting a place
 1. **Search** (place name, or `lat, lon`): the map loads in square pieces (400, 560 or 800 m, picked
-   in the menu). The piece around the chosen spot loads first, then its 4 side neighbours, then its
-   4 corners, in the background. As you drive into another piece, its missing neighbours load the
-   same way, and pieces more than two away are dropped. The edge of what's loaded acts as a wall
+   in the menu). The piece around the chosen spot loads first. After that, a piece loads only when
+   the point half a piece ahead of the car, in the direction it faces, falls inside it (so heading
+   diagonally at a corner loads the corner piece). When a download slot opens, the piece the car is
+   heading into goes first, and any other queued piece the car no longer faces is dropped when its
+   turn comes. Pieces more than two away are unloaded. The edge of what's loaded acts as a wall
    until the next piece arrives. Map data comes from three public Overpass servers
    (overpass-api.de, overpass.private.coffee, overpass.kumi.systems). Each gives one visitor only a
    couple of query slots, so the game sends at most one request at a time to each, and rests a
