@@ -94,6 +94,9 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
   #more .btn{font-size:13px}
 }
 @media (prefers-reduced-motion:reduce){#progbar{transition:none}}
+#mini{position:fixed;right:10px;top:calc(max(10px,env(safe-area-inset-top)) + 64px);width:150px;height:150px;border-radius:50%;z-index:4;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35);-webkit-tap-highlight-color:transparent}
+#mini[hidden]{display:none}
+@media (max-width:640px){#mini{width:112px;height:112px}}
 </style>
 </head>
 <body>
@@ -102,7 +105,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 <div id="loader">
   <div>
     <h1>Drive Vibe</h1>
-    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v15</span></p>
+    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v16</span></p>
     <div id="prog"><div id="progbar"></div></div>
     <div id="progtxt">Loading the game…</div>
   </div>
@@ -125,7 +128,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
       <button class="btn" id="samplebtn" type="button">Home map</button>
       <button class="btn" id="srvbtn" type="button" aria-expanded="false" aria-controls="srvpanel">Servers</button>
       <button class="btn" id="hidebtn" type="button" aria-expanded="true">Hide</button>
-      <span class="ver" title="Drive Vibe version">v15</span>
+      <span class="ver" title="Drive Vibe version">v16</span>
       <input id="file" type="file" accept=".osm,.xml,.json,application/json,text/xml" hidden>
     </div>
     <fieldset id="srvpanel" hidden>
@@ -141,6 +144,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 <div id="bg" role="status" aria-live="polite"><div id="bgspin"></div><span id="bgtxt"></span></div>
 <div id="working" role="status" aria-live="polite"><div id="spin"></div><div><span id="worktxt">Working…</span><span id="workstep"></span></div></div>
 
+<canvas id="mini" hidden role="img" aria-label="Mini map with compass. Tap to switch between heading up and north up." title="Tap: heading up / north up"></canvas>
 <div id="hud">
   <div id="spd">0</div>
   <button id="unit" type="button" title="Switch units">MPH</button><br>
@@ -166,7 +170,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 </div>
 
 <script type="module">
-import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=15";
+import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=16";
 
 const $ = (id) => document.getElementById(id);
 const msg = (html) => { $("msg").innerHTML = html; };
@@ -190,6 +194,75 @@ window.driveHud = (kmh, onRoad) => {
   if (v !== lastSpd) { $("spd").textContent = v; lastSpd = v; }
   if (onRoad !== lastRoad) { $("offroad").style.visibility = onRoad ? "hidden" : "visible"; lastRoad = onRoad; }
 };
+// ---------- Mini map ----------
+// A round map of the roads around the car, with N, E, S and W on its rim. Heading up by default
+// (the map turns as the car turns); a tap switches to north up. Saved in this browser.
+const mini = $("mini"), mctx = mini.getContext("2d");
+const miniRoads = new Map();
+const MINI_RANGE = 220; // meters from the car to the rim
+let miniView = null, miniNorth = false;
+try { miniNorth = localStorage.getItem("dv-minimap") === "north"; } catch {}
+const MINI_W = [1.1, 1.3, 1.9, 2.3, 2.8, 3.2, 3.6, 4.0];
+const MINI_C = ["#9c9382", "#c9c6bf", "#eceae4", "#eceae4", "#f6efd8", "#f5d77c", "#f2b85a", "#ee9a4c"];
+window.driveRoadsReset = () => { miniRoads.clear(); mini.hidden = true; };
+window.driveRoads = (cx, cy, lines) => {
+  const key = `${cx},${cy}`;
+  if (lines.length) miniRoads.set(key, lines); else miniRoads.delete(key);
+  mini.hidden = miniRoads.size === 0;
+  drawMini();
+};
+window.driveView = (x, z, h) => { miniView = { x, z, h }; drawMini(); };
+mini.addEventListener("click", () => {
+  miniNorth = !miniNorth;
+  try { localStorage.setItem("dv-minimap", miniNorth ? "north" : "heading"); } catch {}
+  drawMini();
+});
+function drawMini() {
+  if (mini.hidden || !miniView) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const css = mini.clientWidth || 150, W = Math.round(css * dpr);
+  if (mini.width !== W) { mini.width = W; mini.height = W; }
+  const R = W / 2, ctx = mctx, { x, z, h } = miniView;
+  const rot = miniNorth ? 0 : h; // turns the car's heading to the top of the map
+  const scale = (R - 3 * dpr) / MINI_RANGE;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, W, W);
+  ctx.save();
+  ctx.beginPath(); ctx.arc(R, R, R - 1, 0, Math.PI * 2); ctx.clip();
+  ctx.fillStyle = "rgba(24,32,42,.78)"; ctx.fillRect(0, 0, W, W);
+  // Roads, biggest last so they sit on top.
+  ctx.translate(R, R); ctx.rotate(rot); ctx.scale(scale, scale); ctx.translate(-x, -z);
+  const paths = MINI_W.map(() => new Path2D());
+  const lim = MINI_RANGE * 1.45;
+  for (const lines of miniRoads.values()) {
+    for (let i = 0; i + 4 < lines.length; i += 5) {
+      const x0 = lines[i], z0 = lines[i + 1], x1 = lines[i + 2], z1 = lines[i + 3];
+      if ((x0 < x - lim && x1 < x - lim) || (x0 > x + lim && x1 > x + lim) || (z0 < z - lim && z1 < z - lim) || (z0 > z + lim && z1 > z + lim)) continue;
+      const p = paths[Math.max(0, Math.min(7, lines[i + 4] | 0))];
+      p.moveTo(x0, z0); p.lineTo(x1, z1);
+    }
+  }
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  paths.forEach((p, k) => { ctx.strokeStyle = MINI_C[k]; ctx.lineWidth = MINI_W[k] * dpr / scale; ctx.stroke(p); });
+  ctx.restore();
+  // Compass letters on the rim, then the car in the middle.
+  ctx.save();
+  ctx.translate(R, R);
+  ctx.font = `600 ${Math.round(11 * dpr)}px system-ui, sans-serif`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  const rr = R - 9 * dpr;
+  for (const [label, dx, dz] of [["N", 0, -1], ["E", 1, 0], ["S", 0, 1], ["W", -1, 0]]) {
+    const px = (dx * Math.cos(rot) - dz * Math.sin(rot)) * rr, py = (dx * Math.sin(rot) + dz * Math.cos(rot)) * rr;
+    ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.beginPath(); ctx.arc(px, py, 7.5 * dpr, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = label === "N" ? "#ff6b5e" : "#f4f1ea"; ctx.fillText(label, px, py + 0.5 * dpr);
+  }
+  ctx.rotate(miniNorth ? -h : 0);
+  ctx.beginPath(); ctx.moveTo(0, -8 * dpr); ctx.lineTo(6 * dpr, 7 * dpr); ctx.lineTo(0, 4 * dpr); ctx.lineTo(-6 * dpr, 7 * dpr); ctx.closePath();
+  ctx.fillStyle = "#ff4b3e"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5 * dpr; ctx.fill(); ctx.stroke();
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(R, R, R - 1.5 * dpr, 0, Math.PI * 2); ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 2 * dpr; ctx.stroke();
+}
+
 // The game answers each map piece it's given, in order.
 const readyQueue = [];
 window.driveMapReady = (ok, text) => { readyQueue.shift()?.({ ok, text }); };
@@ -782,7 +855,7 @@ let bundled;
 async function bundledSample() {
   if (bundled !== undefined) return bundled;
   try {
-    const res = await fetch("./sample.json?v=15");
+    const res = await fetch("./sample.json?v=16");
     if (!res.ok) throw 0;
     const text = await res.text();
     const head = JSON.parse(text.slice(0, text.indexOf(',"elements"')) + "}");
@@ -790,7 +863,7 @@ async function bundledSample() {
     const tr = head.terrain;
     if (tr) {
       try {
-        const r = await fetch("./" + tr.file + "?v=15");
+        const r = await fetch("./" + tr.file + "?v=16");
         if (!r.ok) throw 0;
         const bin = atob((await r.json()).data);
         const bytes = new Uint8Array(bin.length);
@@ -833,7 +906,7 @@ async function boot() {
     return;
   }
   try {
-    const res = await fetch("./drive_vibe_bg.wasm?v=15");
+    const res = await fetch("./drive_vibe_bg.wasm?v=16");
     if (!res.ok) throw new Error(`game file answered ${res.status}`);
     const total = +res.headers.get("content-length") || 0;
     const reader = res.body.getReader(); const parts = []; let got = 0;

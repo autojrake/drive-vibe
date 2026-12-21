@@ -134,6 +134,16 @@ extern "C" {
     /// world's centre) and heading (radians; the car faces (-sin h, -cos h)).
     #[wasm_bindgen(js_namespace = window, js_name = drivePose)]
     fn drive_pose(x: f32, z: f32, heading: f32);
+    /// Every frame: the car's spot and heading, for the mini map.
+    #[wasm_bindgen(js_namespace = window, js_name = driveView)]
+    fn drive_view(x: f32, z: f32, heading: f32);
+    /// A cell's road lines for the mini map: groups of five numbers (x0, z0, x1, z1, size), where
+    /// size is the road's rank (0 path .. 7 motorway). Empty when the cell is removed.
+    #[wasm_bindgen(js_namespace = window, js_name = driveRoads)]
+    fn drive_roads(cx: i32, cy: i32, lines: Vec<f32>);
+    /// A new place: forget all road lines.
+    #[wasm_bindgen(js_namespace = window, js_name = driveRoadsReset)]
+    fn drive_roads_reset();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -144,6 +154,12 @@ fn drive_map_ready(_: bool, _: &str) {}
 fn drive_cell(_: i32, _: i32) {}
 #[cfg(not(target_arch = "wasm32"))]
 fn drive_pose(_: f32, _: f32, _: f32) {}
+#[cfg(not(target_arch = "wasm32"))]
+fn drive_view(_: f32, _: f32, _: f32) {}
+#[cfg(not(target_arch = "wasm32"))]
+fn drive_roads(_: i32, _: i32, _: Vec<f32>) {}
+#[cfg(not(target_arch = "wasm32"))]
+fn drive_roads_reset() {}
 
 // ---------- Game ----------
 
@@ -350,6 +366,7 @@ fn handle_requests(
                     }
                 }
                 *world2d = World2d { origin: (lat, lon), size, ..default() };
+                drive_roads_reset();
             }
             Request::Start { lat, lon, heading } => world2d.start_req = Some((lat, lon, heading)),
             Request::Remove { cx, cy } => {
@@ -358,6 +375,7 @@ fn handle_requests(
                         commands.entity(e).despawn();
                     }
                 }
+                drive_roads(cx, cy, Vec::new());
             }
             Request::Add { cx, cy, json, terrain } => {
                 built = true;
@@ -461,6 +479,13 @@ fn handle_requests(
                         }
                     }
                 }
+                let mut lines = Vec::new();
+                for r in &map.roads {
+                    for w in r.pts.windows(2) {
+                        lines.extend_from_slice(&[w[0].x, w[0].y, w[1].x, w[1].y, r.class.rank() as f32]);
+                    }
+                }
+                drive_roads(cx, cy, lines);
                 cell.terrain = terrain;
                 let msg = format!("{} roads, {} buildings", map.roads.len(), map.buildings.len());
                 world2d.cells.insert((cx, cy), cell);
@@ -575,6 +600,7 @@ fn report_cell(
     if !world2d.car_placed {
         return;
     }
+    drive_view(t.translation.x, t.translation.z, car.heading);
     *since += time.delta_secs();
     if *since >= 0.2 {
         *since = 0.0;

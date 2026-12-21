@@ -63,6 +63,10 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
 
 Map data © OpenStreetMap contributors, ODbL. Elevation: USGS 3DEP for the home map, AWS Terrain Tiles (Mapzen/Tilezen sources) elsewhere. Credits are shown in the game.
 
+A round mini map in the top right shows the roads within about 220 m, with N, E, S and W on its
+rim. It turns with the car (heading up); tap it to switch to north up. The choice is saved in the
+browser.
+
 ## Build
 ```
 rustup target add wasm32-unknown-unknown

@@ -745,6 +745,17 @@ function __wbg_get_imports() {
         __wbg_drivePose_355e99436d6d9d56: function(arg0, arg1, arg2) {
             window.drivePose(arg0, arg1, arg2);
         },
+        __wbg_driveRoadsReset_21fb89d72212ea58: function() {
+            window.driveRoadsReset();
+        },
+        __wbg_driveRoads_208468397c70c4a9: function(arg0, arg1, arg2, arg3) {
+            var v0 = getArrayF32FromWasm0(arg2, arg3).slice();
+            wasm.__wbindgen_free(arg2, arg3 * 4, 4);
+            window.driveRoads(arg0, arg1, v0);
+        },
+        __wbg_driveView_320092da9d2d300f: function(arg0, arg1, arg2) {
+            window.driveView(arg0, arg1, arg2);
+        },
         __wbg_enableVertexAttribArray_d485706ade6bebf8: function(arg0, arg1) {
             arg0.enableVertexAttribArray(arg1 >>> 0);
         },
