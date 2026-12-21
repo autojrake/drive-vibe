@@ -49,12 +49,11 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
    grade is steeper than 10%: a sharp rise gets an even ramp, and a dip is bridged. Nothing is
    lowered by this, so roads under bridges keep their room. A car that ends up inside a raised
    road (less than half a layer's gap below its top) is put on top of it.
-   Elevation data often shows an overpass as a hill. Bridge roads (`bridge=*`) keep that height
-   as their deck (or span straight between their ends over a dip), and the ground is cut down
+   A bridge deck runs straight from one end of the bridge to the other (level or an even ramp),
+   whatever the ground underneath does; it only rises in a smooth hump where it needs room over a
+   road below. Elevation data often shows an overpass as a hill, so the ground is cut down
    along roads that cross under a bridge, so they pass beneath it. Other roads over the cut
-   (bridge approaches, ramps) keep the original height, so they meet the bridge ends. Decks are
-   smoothed; bridges up to 240 m span straight between their ends, longer ones fill dips from the
-   ground on either side. Height grids reach 256 m past each piece and map data is fetched 80 m
+   (bridge approaches, ramps) keep the original height, so they meet the bridge ends. Height grids reach 256 m past each piece and map data is fetched 80 m
    past it, so neighbouring pieces build the same decks and cuts. The car rides on the deck or the
    road below, whichever is nearer its own height, has rails on raised roads, and its height and
    tilt are smoothed so bumps in the elevation data don't shake it.

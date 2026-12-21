@@ -1,8 +1,9 @@
 //! Bridges and the roads that pass under them.
 //!
-//! Elevation data often shows an overpass as a hill: the embankments and sometimes the deck
-//! itself. Bridge roads keep that height (their deck), while the ground is cut down along the
-//! roads that pass underneath, so those roads run under the bridge instead of over the hill.
+//! A bridge deck runs straight from one end of the bridge to the other, as bridges are built,
+//! whatever the ground underneath does. Elevation data often shows an overpass as a hill (the
+//! embankments and sometimes the deck itself), so the ground is cut down along the roads that
+//! pass underneath, and they run under the bridge instead of over the hill.
 //! Other roads near the cut (bridge approaches, ramps) keep the original ground's height, so
 //! they still meet the bridge ends instead of dipping into the cut.
 
@@ -84,11 +85,6 @@ fn cumulative(pts: &[Vec2]) -> Vec<f32> {
     s
 }
 
-/// Longest bridge that spans straight between its ends. Its ends are then always inside every
-/// map piece's height grid that draws part of it (the grids reach 256 m past each piece), so
-/// neighbouring pieces build the same deck.
-const SPAN_MAX: f32 = 240.0;
-
 fn is_deck(r: &Road) -> bool {
     r.bridge || r.layer > 0
 }
@@ -145,11 +141,8 @@ fn chains(map: &MapData) -> Vec<Vec<(usize, bool)>> {
 }
 
 /// Decks for every bridge, and every road on a layer above the ground (None for other roads, or
-/// when the map is flat), built along each run of joined bridge ways so the deck is one smooth
-/// line. The deck follows the original ground where that is higher (the overpass hill in the
-/// elevation data), and fills dips under it (rivers and valleys): straight between the run's ends
-/// on shorter bridges, and from the ground on either side within 120 m on longer ones. Then it's
-/// smoothed so the ride is even. Also returns the runs, by road.
+/// when the map is flat), built along each run of joined bridge ways: a straight line from the
+/// run's first end to its last, whatever the ground does underneath. Also returns the runs, by road.
 pub fn decks(map: &MapData, terrain: Option<&Terrain>) -> (Vec<Option<Deck>>, Vec<Vec<usize>>) {
     let mut out: Vec<Option<Deck>> = map.roads.iter().map(|_| None).collect();
     let Some(t) = terrain else { return (out, Vec::new()) };
@@ -173,25 +166,10 @@ pub fn decks(map: &MapData, terrain: Option<&Terrain>) -> (Vec<Option<Deck>>, Ve
         let s = cumulative(&pts);
         let n = pts.len();
         let total = s[n - 1];
-        let o: Vec<f32> = pts.iter().map(|p| t.height(*p)).collect();
-        let span = total <= SPAN_MAX && t.contains(pts[0]) && t.contains(pts[n - 1]);
-        let mut fill = o.clone();
-        for i in 0..n {
-            let mut best = o[i];
-            for d in 1..=i.min(n - 1 - i).min(30) {
-                best = best.max((o[i - d] + o[i + d]) * 0.5);
-            }
-            if span && total > 0.0 {
-                best = best.max(o[0] + (o[n - 1] - o[0]) * s[i] / total);
-            }
-            fill[i] = best;
-        }
-        let h: Vec<f32> = (0..n)
-            .map(|i| {
-                let k = i.min(n - 1 - i).min(3);
-                fill[i - k..=i + k].iter().sum::<f32>() / (2 * k + 1) as f32
-            })
-            .collect();
+        // Straight from one end of the run to the other: level, or an even ramp. The ground under
+        // the bridge doesn't change it.
+        let (h0, h1) = (t.height(pts[0]), t.height(pts[n - 1]));
+        let h: Vec<f32> = s.iter().map(|&sv| if total > 0.0 { h0 + (h1 - h0) * sv / total } else { h0 }).collect();
         for (&(ri, rev), &st) in run.iter().zip(&starts) {
             let own = densify(&map.roads[ri].pts, 4.0);
             let m = own.len();
