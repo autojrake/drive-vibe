@@ -44,6 +44,11 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
    above the next lower layer crossing there: 4.9 m (16 ft) of clearance, the usual US minimum for
    highway overpasses, which clears a 4.1 m (13 ft 6 in) semi truck, plus a 0.9 m deck. A road on
    the ground underneath dips; a bridge above is raised by half of what's missing.
+   Bridge ways joined end to end are treated as one bridge, so the deck is one smooth line.
+   Then, across the whole road network, roads meet their neighbours at the same height and no
+   grade is steeper than 10%: a sharp rise gets an even ramp, and a dip is bridged. Nothing is
+   lowered by this, so roads under bridges keep their room. A car that ends up inside a raised
+   road (less than half a layer's gap below its top) is put on top of it.
    Elevation data often shows an overpass as a hill. Bridge roads (`bridge=*`) keep that height
    as their deck (or span straight between their ends over a dip), and the ground is cut down
    along roads that cross under a bridge, so they pass beneath it. Other roads over the cut

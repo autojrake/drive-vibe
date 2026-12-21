@@ -200,11 +200,12 @@ pub fn build(map: &MapData, terrain: Option<&Terrain>, decks: &[Option<Deck>], l
             if let Some(d) = raised(s0).or(raised(s1)) {
                 // Flat across, with a slab edge below it (deeper on a road kept above a cut).
                 let (y0, y1) = (d.at_s(s0) + lift, d.at_s(s1) + lift);
-                let depth = if d.bridge { 0.9 } else { 3.0 };
+                // Bridges get a slab edge; other raised roads a wall down into the ground.
+                let foot = |p: Vec2, y: f32| if d.bridge { y - 0.9 } else { (ground(p) - 0.3).min(y - 0.3) };
                 let v = |p: Vec2, y: f32| Vec3::new(p.x, y, p.y);
                 roads.quad(v(l0, y0), v(r0, y0), v(l1, y1), v(r1, y1), col);
-                roads.quad(v(l0, y0), v(l0, y0 - depth), v(l1, y1), v(l1, y1 - depth), side);
-                roads.quad(v(r0, y0 - depth), v(r0, y0), v(r1, y1 - depth), v(r1, y1), side);
+                roads.quad(v(l0, y0), v(l0, foot(l0, y0)), v(l1, y1), v(l1, foot(l1, y1)), side);
+                roads.quad(v(r0, foot(r0, y0)), v(r0, y0), v(r1, foot(r1, y1)), v(r1, y1), side);
             } else {
                 let at = |p: Vec2| Vec3::new(p.x, ground(p) + lift, p.y);
                 roads.quad(at(l0), at(r0), at(l1), at(r1), col);

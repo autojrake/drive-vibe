@@ -256,9 +256,10 @@ impl World2d {
     fn ground(&self, p: Vec2) -> f32 {
         self.cell_at(p).and_then(|c| c.terrain.as_ref()).map_or(0.0, |t| t.height(p))
     }
-    /// Height the car rests on at p, given its current height y: the ground, or a bridge deck
-    /// when the car is on it. A deck counts when it's nearer the car than the ground and not
-    /// more than a small step above it, so roads under a bridge stay under it.
+    /// Height the car rests on at p, given its current height y: the ground, or a raised road
+    /// (bridge deck, ramp) when the car is on it or inside it. A raised road counts when it's
+    /// nearer the car than the ground and less than half a layer's gap above it, so a car that
+    /// ends up inside a bridge is put on top, while roads under a bridge stay under it.
     fn surface(&self, p: Vec2, y: f32) -> f32 {
         let g = self.ground(p);
         let Some(c) = self.cell_at(p) else { return g };
@@ -283,7 +284,7 @@ impl World2d {
         }
         let mut best = g;
         for &(_, _, d) in &per_road {
-            if d - y < 1.5 && (d - y).abs() < (best - y).abs() {
+            if d - y < bridge::LAYER_GAP * 0.5 && (d - y).abs() < (best - y).abs() {
                 best = d;
             }
         }
@@ -559,7 +560,8 @@ fn place_car(w: &World2d, car: &mut Car, t: &mut Transform) {
     car.steer = 0.0;
     car.pitch = 0.0;
     car.roll = 0.0;
-    t.translation = Vec3::new(p.x, w.ground(p), p.y);
+    let g = w.ground(p);
+    t.translation = Vec3::new(p.x, w.surface(p, g), p.y);
     t.rotation = Quat::from_rotation_y(car.heading);
 }
 
@@ -623,9 +625,11 @@ pub fn check_map(json: String, lat: f64, lon: f64) -> String {
             let m = mesh::build(&map, terrain.as_ref(), &decks, -big, big);
             let ground_tris = terrain.as_ref().map_or(0, |t| t.mesh(&map, -big, big).idx.len() / 3);
             format!(
-                "ground_tris={ground_tris} roads={} bridges={} under={under} buildings={} areas={} road_tris={} building_tris={} mark_tris={}",
+                "ground_tris={ground_tris} roads={} bridges={} under={under} max_grade={:.3} raised_m={:.0} buildings={} areas={} road_tris={} building_tris={} mark_tris={}",
                 map.roads.len(),
                 decks.iter().filter(|d| d.as_ref().is_some_and(|d| d.bridge)).count(),
+                decks.iter().flatten().flat_map(|d| d.s.windows(2).zip(d.h.windows(2)).map(|(s, h)| (h[1] - h[0]).abs() / (s[1] - s[0]).max(0.5))).fold(0.0f32, f32::max),
+                decks.iter().flatten().filter(|d| !d.bridge).map(|d| d.s.windows(2).zip(d.raised.windows(2)).filter(|(_, r)| r[0] && r[1]).map(|(s, _)| s[1] - s[0]).sum::<f32>()).sum::<f32>(),
                 map.buildings.len(),
                 map.areas.len(),
                 m.roads.idx.len() / 3,

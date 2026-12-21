@@ -9,7 +9,7 @@
 use crate::osm::{MapData, Road};
 use crate::terrain::Terrain;
 use bevy::math::Vec2;
-use std::collections::HashSet;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 /// A road's own height along its way, sampled every 4 m: a bridge deck, or a road kept at the
 /// original ground's height where the ground under it was cut.
@@ -23,6 +23,12 @@ pub struct Deck {
     pub bridge: bool,
     /// Where the road sits above the ground (always, on a bridge).
     pub raised: Vec<bool>,
+    /// For a bridge: which run of joined bridge ways it belongs to, where this way starts along
+    /// that run, whether it runs the other way, and the run's length.
+    pub chain: usize,
+    pub s0: f32,
+    pub rev: bool,
+    pub chain_len: f32,
 }
 
 impl Deck {
@@ -83,44 +89,132 @@ fn cumulative(pts: &[Vec2]) -> Vec<f32> {
 /// neighbouring pieces build the same deck.
 const SPAN_MAX: f32 = 240.0;
 
-/// Decks for every bridge, and every road on a layer above the ground (None for other roads, or when the map is flat). The deck follows
-/// the original ground where that is higher (the overpass hill in the elevation data), and fills
-/// dips under it (rivers and valleys): straight between the ends on shorter bridges, and from the
-/// ground on either side within 120 m on longer ones. Then it's smoothed so the ride is even.
-pub fn decks(map: &MapData, terrain: Option<&Terrain>) -> Vec<Option<Deck>> {
-    map.roads
-        .iter()
-        .map(|r| {
-            let t = terrain?;
-            if !(r.bridge || r.layer > 0) {
+fn is_deck(r: &Road) -> bool {
+    r.bridge || r.layer > 0
+}
+
+/// Bridge ways joined end to end (OSM often splits one bridge into several ways), as runs of
+/// (road, reversed). A run stops where three or more bridge ways meet, or the layer changes.
+fn chains(map: &MapData) -> Vec<Vec<(usize, bool)>> {
+    let roads = &map.roads;
+    let first = |i: usize| roads[i].node_ids.first().copied().unwrap_or(-1);
+    let last = |i: usize| roads[i].node_ids.last().copied().unwrap_or(-2);
+    let mut ends: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (i, r) in roads.iter().enumerate() {
+        if is_deck(r) {
+            ends.entry(first(i)).or_default().push(i);
+            if last(i) != first(i) {
+                ends.entry(last(i)).or_default().push(i);
+            }
+        }
+    }
+    let mut seen = vec![false; roads.len()];
+    let mut out = Vec::new();
+    for start in 0..roads.len() {
+        if !is_deck(&roads[start]) || seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let layer = roads[start].layer;
+        let mut run: VecDeque<(usize, bool)> = VecDeque::from([(start, false)]);
+        // The next way at a node, if exactly two bridge ways meet there.
+        let next_at = |node: i64, seen: &[bool]| -> Option<usize> {
+            let list = ends.get(&node)?;
+            if list.len() != 2 {
                 return None;
             }
-            let pts = densify(&r.pts, 4.0);
-            let s = cumulative(&pts);
-            let n = pts.len();
-            let total = s[n - 1];
-            let o: Vec<f32> = pts.iter().map(|p| t.height(*p)).collect();
-            let span = total <= SPAN_MAX && t.contains(pts[0]) && t.contains(pts[n - 1]);
-            let mut fill = o.clone();
-            for i in 0..n {
-                let mut best = o[i];
-                for d in 1..=i.min(n - 1 - i).min(30) {
-                    best = best.max((o[i - d] + o[i + d]) * 0.5);
-                }
-                if span && total > 0.0 {
-                    best = best.max(o[0] + (o[n - 1] - o[0]) * s[i] / total);
-                }
-                fill[i] = best;
+            list.iter().copied().find(|&j| !seen[j] && roads[j].layer == layer)
+        };
+        loop {
+            let &(i, rev) = run.back().unwrap();
+            let tail = if rev { first(i) } else { last(i) };
+            let Some(j) = next_at(tail, &seen) else { break };
+            seen[j] = true;
+            run.push_back((j, last(j) == tail));
+        }
+        loop {
+            let &(i, rev) = run.front().unwrap();
+            let head = if rev { last(i) } else { first(i) };
+            let Some(j) = next_at(head, &seen) else { break };
+            seen[j] = true;
+            run.push_front((j, first(j) == head));
+        }
+        out.push(run.into_iter().collect());
+    }
+    out
+}
+
+/// Decks for every bridge, and every road on a layer above the ground (None for other roads, or
+/// when the map is flat), built along each run of joined bridge ways so the deck is one smooth
+/// line. The deck follows the original ground where that is higher (the overpass hill in the
+/// elevation data), and fills dips under it (rivers and valleys): straight between the run's ends
+/// on shorter bridges, and from the ground on either side within 120 m on longer ones. Then it's
+/// smoothed so the ride is even. Also returns the runs, by road.
+pub fn decks(map: &MapData, terrain: Option<&Terrain>) -> (Vec<Option<Deck>>, Vec<Vec<usize>>) {
+    let mut out: Vec<Option<Deck>> = map.roads.iter().map(|_| None).collect();
+    let Some(t) = terrain else { return (out, Vec::new()) };
+    let mut runs = Vec::new();
+    for (ci, run) in chains(map).into_iter().enumerate() {
+        // The run's points in order, remembering where each way starts.
+        let mut pts: Vec<Vec2> = Vec::new();
+        let mut starts = Vec::new();
+        for &(ri, rev) in &run {
+            let mut d = densify(&map.roads[ri].pts, 4.0);
+            if rev {
+                d.reverse();
             }
-            let h = (0..n)
-                .map(|i| {
-                    let k = i.min(n - 1 - i).min(3);
-                    fill[i - k..=i + k].iter().sum::<f32>() / (2 * k + 1) as f32
-                })
-                .collect();
-            Some(Deck { pts, s, h, bridge: true, raised: vec![true; n] })
-        })
-        .collect()
+            if !pts.is_empty() {
+                d.remove(0);
+            }
+            // Where this way starts in the run: the shared end point, or 0 for the first way.
+            starts.push(pts.len().saturating_sub(1));
+            pts.extend(d);
+        }
+        let s = cumulative(&pts);
+        let n = pts.len();
+        let total = s[n - 1];
+        let o: Vec<f32> = pts.iter().map(|p| t.height(*p)).collect();
+        let span = total <= SPAN_MAX && t.contains(pts[0]) && t.contains(pts[n - 1]);
+        let mut fill = o.clone();
+        for i in 0..n {
+            let mut best = o[i];
+            for d in 1..=i.min(n - 1 - i).min(30) {
+                best = best.max((o[i - d] + o[i + d]) * 0.5);
+            }
+            if span && total > 0.0 {
+                best = best.max(o[0] + (o[n - 1] - o[0]) * s[i] / total);
+            }
+            fill[i] = best;
+        }
+        let h: Vec<f32> = (0..n)
+            .map(|i| {
+                let k = i.min(n - 1 - i).min(3);
+                fill[i - k..=i + k].iter().sum::<f32>() / (2 * k + 1) as f32
+            })
+            .collect();
+        for (&(ri, rev), &st) in run.iter().zip(&starts) {
+            let own = densify(&map.roads[ri].pts, 4.0);
+            let m = own.len();
+            let mut hh: Vec<f32> = h[st..st + m].to_vec();
+            if rev {
+                hh.reverse();
+            }
+            let os = cumulative(&own);
+            out[ri] = Some(Deck {
+                pts: own,
+                s: os,
+                h: hh,
+                bridge: true,
+                raised: vec![true; m],
+                chain: ci,
+                s0: s[st],
+                rev,
+                chain_len: total,
+            });
+        }
+        runs.push(run.iter().map(|r| r.0).collect());
+    }
+    (out, runs)
 }
 
 fn seg_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> Option<(f32, f32)> {
@@ -237,23 +331,31 @@ fn crossings(map: &MapData) -> Vec<Crossing> {
     out
 }
 
-/// Raises a deck by `add` around distance `sx` along it (flat for `flat` meters either side),
-/// easing back to its own height at both ends of the way.
-fn raise(d: &mut Deck, base: &[f32], sx: f32, add: f32, flat: f32) {
-    let total = *d.s.last().unwrap();
-    for i in 0..d.h.len() {
-        let s = d.s[i];
-        let k = if s < sx - flat {
-            if sx - flat > 0.0 { s / (sx - flat) } else { 1.0 }
-        } else if s > sx + flat {
-            if total - sx - flat > 0.0 { (total - s) / (total - sx - flat) } else { 1.0 }
-        } else {
-            1.0
-        };
-        let k = k.clamp(0.0, 1.0);
-        let k = k * k * (3.0 - 2.0 * k);
-        d.h[i] = d.h[i].max(base[i] + add * k);
+/// Raises a run of bridge ways by `add` around distance `cx` along the run (flat for `flat`
+/// meters either side), easing back to its own height at both ends of the run.
+fn raise(decks: &mut [Option<Deck>], base: &[Option<Vec<f32>>], run: &[usize], cx: f32, add: f32, flat: f32) {
+    for &ri in run {
+        let (Some(d), Some(b)) = (decks[ri].as_mut(), base[ri].as_ref()) else { continue };
+        let (total, len) = (d.chain_len, *d.s.last().unwrap());
+        for i in 0..d.h.len() {
+            let s = if d.rev { d.s0 + (len - d.s[i]) } else { d.s0 + d.s[i] };
+            let k = if s < cx - flat {
+                if cx - flat > 0.0 { s / (cx - flat) } else { 1.0 }
+            } else if s > cx + flat {
+                if total - cx - flat > 0.0 { (total - s) / (total - cx - flat) } else { 1.0 }
+            } else {
+                1.0
+            };
+            let k = k.clamp(0.0, 1.0);
+            let k = k * k * (3.0 - 2.0 * k);
+            d.h[i] = d.h[i].max(b[i] + add * k);
+        }
     }
+}
+
+/// Distance along a bridge's run for a distance along the bridge way itself.
+fn run_s(d: &Deck, s: f32) -> f32 {
+    if d.rev { d.s0 + (*d.s.last().unwrap() - s) } else { d.s0 + s }
 }
 
 /// Where roads on different layers cross, keeps each higher layer at least `LAYER_GAP` above the
@@ -263,7 +365,7 @@ fn raise(d: &mut Deck, base: &[f32], sx: f32, add: f32, flat: f32) {
 /// it would dip, a bridge above it is raised by half of that instead. A raised road underneath
 /// (a lower bridge) raises the one above it. Returns how many crossings were found and which
 /// roads had the ground cut along them.
-pub fn carve(map: &MapData, decks: &mut [Option<Deck>], terrain: &mut Terrain) -> (usize, Vec<bool>) {
+pub fn carve(map: &MapData, decks: &mut [Option<Deck>], runs: &[Vec<usize>], terrain: &mut Terrain) -> (usize, Vec<bool>) {
     let mut list = crossings(map);
     let mut under = vec![false; map.roads.len()];
     // Settle lower layers first, so a raised lower road is at its final height when the road
@@ -279,16 +381,18 @@ pub fn carve(map: &MapData, decks: &mut [Option<Deck>], terrain: &mut Terrain) -
         let hu = decks[c.upper].as_ref().map_or_else(|| terrain.height(c.at), |d| d.at_s(c.su));
         if let Some(hl) = decks[c.lower].as_ref().map(|d| d.at_s(c.sl)) {
             let short = hl + need - hu;
-            if let (true, Some(du), Some(b)) = (short > 0.0, decks[c.upper].as_mut(), &base[c.upper]) {
+            if let (true, Some(du), Some(b)) = (short > 0.0, decks[c.upper].as_ref(), &base[c.upper]) {
                 let cur = du.at_s(c.su) - interp(&du.s, b, c.su);
-                raise(du, b, c.su, cur + short, flat);
+                let (run, cx) = (du.chain, run_s(du, c.su));
+                raise(decks, &base, &runs[run], cx, cur + short, flat);
             }
             continue;
         }
         under[c.lower] = true;
         let rs = cumulative(&rl.pts);
         let total = *rs.last().unwrap();
-        let w = ru.width * 0.5 + 40.0 + need * 4.0;
+        // Wide enough that the dip stays well under a 10% grade.
+        let w = ru.width * 0.5 + 40.0 + need * 10.0;
         let (sa, sb) = ((c.sl - w).max(0.0), (c.sl + w).min(total));
         if sb - sa < 1.0 {
             continue;
@@ -298,10 +402,11 @@ pub fn carve(map: &MapData, decks: &mut [Option<Deck>], terrain: &mut Terrain) -
         let line = |s: f32| ga + (gb - ga) * (s - sa) / (sb - sa);
         let mut short = (line(c.sl) + need - hu).max(0.0);
         if short > 0.0 {
-            if let (Some(du), Some(b)) = (decks[c.upper].as_mut(), &base[c.upper]) {
+            if let (Some(du), Some(b)) = (decks[c.upper].as_ref(), &base[c.upper]) {
                 let up = short * 0.5;
                 let cur = du.at_s(c.su) - interp(&du.s, b, c.su);
-                raise(du, b, c.su, cur + up, flat);
+                let (run, cx) = (du.chain, run_s(du, c.su));
+                raise(decks, &base, &runs[run], cx, cur + up, flat);
                 short -= up;
             }
         }
@@ -369,23 +474,124 @@ pub fn keep_heights(map: &MapData, decks: &mut [Option<Deck>], under: &[bool], o
             raised.push(lift > 0.05);
         }
         let s = cumulative(&pts);
-        decks[ri] = Some(Deck { pts, s, h, bridge: false, raised });
+        decks[ri] = Some(Deck { pts, s, h, bridge: false, raised, chain: usize::MAX, s0: 0.0, rev: false, chain_len: 0.0 });
     }
 }
 
-/// Everything above, in order: bridge decks from the original ground, the cuts under them, then
-/// nearby roads kept at their original height. Returns the road heights (by road) and how many
-/// places a road passes under a bridge.
+/// Steepest grade a road may have: steeper stretches are bridged (raised on the lowest smooth
+/// line that stays at or above the ground and joins its neighbours).
+pub const MAX_GRADE: f32 = 0.10;
+
+/// Points every 4 m along a way, and the index of each of its own nodes among them.
+fn dense_nodes(pts: &[Vec2]) -> (Vec<Vec2>, Vec<usize>) {
+    let mut out = Vec::with_capacity(pts.len() * 2);
+    let mut at = Vec::with_capacity(pts.len());
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let n = (a.distance(b) / 4.0).ceil().clamp(1.0, 10_000.0) as usize;
+        at.push(out.len());
+        for k in 0..n {
+            out.push(a.lerp(b, k as f32 / n as f32));
+        }
+    }
+    at.push(out.len());
+    out.push(*pts.last().unwrap());
+    (out, at)
+}
+
+/// Final heights for every road. Each road starts from its own height (bridge deck, a road kept
+/// above a cut, or the ground), joined to the roads it meets at the same height. Then, over the
+/// whole road network at once, every point is raised to the lowest line that has no grade over
+/// `MAX_GRADE`: a sharp rise gets an even ramp up to it, and a dip is bridged. Nothing is lowered,
+/// so roads under bridges keep their room.
+fn grade_limit(map: &MapData, decks: Vec<Option<Deck>>, cut: &Terrain) -> Vec<Option<Deck>> {
+    let mut ids: HashMap<i64, usize> = HashMap::new();
+    let mut base: Vec<f32> = Vec::new();
+    let mut edges: Vec<Vec<(usize, f32)>> = Vec::new();
+    let mut verts: Vec<Vec<usize>> = Vec::new();
+    let mut dense: Vec<Vec<Vec2>> = Vec::new();
+    for (ri, r) in map.roads.iter().enumerate() {
+        let (pts, at) = dense_nodes(&r.pts);
+        let own: Vec<f32> = match &decks[ri] {
+            Some(d) if d.h.len() == pts.len() => d.h.clone(),
+            _ => pts.iter().map(|p| cut.height(*p)).collect(),
+        };
+        let mut v: Vec<usize> = Vec::with_capacity(pts.len());
+        let mut node_at: HashMap<usize, i64> = HashMap::new();
+        for (k, &i) in at.iter().enumerate() {
+            if let Some(&id) = r.node_ids.get(k) {
+                node_at.insert(i, id);
+            }
+        }
+        for i in 0..pts.len() {
+            let vid = match node_at.get(&i) {
+                Some(id) => *ids.entry(*id).or_insert_with(|| {
+                    base.push(f32::MIN);
+                    edges.push(Vec::new());
+                    base.len() - 1
+                }),
+                None => {
+                    base.push(f32::MIN);
+                    edges.push(Vec::new());
+                    base.len() - 1
+                }
+            };
+            base[vid] = base[vid].max(own[i]);
+            if i > 0 {
+                let len = pts[i - 1].distance(pts[i]);
+                let u = v[i - 1];
+                edges[u].push((vid, len));
+                edges[vid].push((u, len));
+            }
+            v.push(vid);
+        }
+        verts.push(v);
+        dense.push(pts);
+    }
+    // Highest first: each point pulls its neighbours up to within MAX_GRADE of it.
+    let mut h = base.clone();
+    let key = |x: f32| (x * 1000.0) as i64;
+    let mut heap: BinaryHeap<(i64, usize)> = h.iter().enumerate().map(|(i, &x)| (key(x), i)).collect();
+    while let Some((k, u)) = heap.pop() {
+        if k != key(h[u]) {
+            continue;
+        }
+        for &(v, len) in &edges[u] {
+            let cand = h[u] - MAX_GRADE * len;
+            if cand > h[v] + 0.001 {
+                h[v] = cand;
+                heap.push((key(cand), v));
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(map.roads.len());
+    for (ri, old) in decks.into_iter().enumerate() {
+        let pts = std::mem::take(&mut dense[ri]);
+        let hh: Vec<f32> = verts[ri].iter().map(|&v| h[v]).collect();
+        let bridge = old.as_ref().is_some_and(|d| d.bridge);
+        let raised: Vec<bool> = pts.iter().zip(&hh).map(|(p, y)| bridge || *y - cut.height(*p) > 0.3).collect();
+        let s = cumulative(&pts);
+        let (chain, s0, rev, chain_len) = old.map_or((usize::MAX, 0.0, false, 0.0), |d| (d.chain, d.s0, d.rev, d.chain_len));
+        out.push(Some(Deck { pts, s, h: hh, bridge, raised, chain, s0, rev, chain_len }));
+    }
+    out
+}
+
+/// Everything above, in order: bridge decks from the original ground, the ground cut under them
+/// and decks raised where layers cross, nearby roads kept at their original height, then grades
+/// limited across the whole network. Returns every road's heights (by road; None on flat maps)
+/// and how many places roads on different layers cross.
 pub fn shape(map: &MapData, terrain: &mut Option<Terrain>) -> (Vec<Option<Deck>>, usize) {
-    let mut decks = decks(map, terrain.as_ref());
+    let (mut decks, runs) = decks(map, terrain.as_ref());
     let Some(t) = terrain.as_mut() else { return (decks, 0) };
-    if map.roads.iter().all(|r| r.layer == map.roads[0].layer) {
-        return (decks, 0);
+    let mut count = 0;
+    if !map.roads.iter().all(|r| r.layer == map.roads[0].layer) {
+        let orig = t.clone();
+        let (n, under) = carve(map, &mut decks, &runs, t);
+        count = n;
+        if n > 0 {
+            keep_heights(map, &mut decks, &under, &orig, t);
+        }
     }
-    let orig = t.clone();
-    let (count, under) = carve(map, &mut decks, t);
-    if count > 0 {
-        keep_heights(map, &mut decks, &under, &orig, t);
-    }
-    (decks, count)
+    (grade_limit(map, decks, t), count)
 }
