@@ -202,8 +202,9 @@ struct CellData {
     building_grid: HashMap<(i32, i32), Vec<u32>>,
     roads: Vec<(Vec2, Vec2, f32)>,
     road_grid: HashMap<(i32, i32), Vec<u32>>,
-    /// Bridge deck pieces: ends, heights at the ends, half width.
-    decks: Vec<(Vec2, Vec2, f32, f32, f32)>,
+    /// Raised road pieces (bridges, roads above a cut): ends, heights at the ends, half width,
+    /// and which road they belong to.
+    decks: Vec<(Vec2, Vec2, f32, f32, f32, u32)>,
     deck_grid: HashMap<(i32, i32), Vec<u32>>,
     terrain: Option<terrain::Terrain>,
 }
@@ -262,15 +263,26 @@ impl World2d {
         let g = self.ground(p);
         let Some(c) = self.cell_at(p) else { return g };
         let Some(list) = c.deck_grid.get(&bucket(p)) else { return g };
-        let mut best = g;
+        // One height per road, from its piece nearest p (neighbouring pieces overlap at joints and
+        // would give slightly different heights, which made the car jitter on slopes).
+        let mut per_road: Vec<(u32, f32, f32)> = Vec::new();
         for &i in list {
-            let (a, b, ha, hb, half) = c.decks[i as usize];
+            let (a, b, ha, hb, half, road) = c.decks[i as usize];
             let ab = b - a;
             let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
-            if (a + ab * t).distance(p) > half + 0.5 {
+            let off = (a + ab * t).distance(p);
+            if off > half + 0.5 {
                 continue;
             }
-            let d = ha + (hb - ha) * t;
+            let h = ha + (hb - ha) * t;
+            match per_road.iter_mut().find(|e| e.0 == road) {
+                Some(e) if off < e.1 => *e = (road, off, h),
+                Some(_) => {}
+                None => per_road.push((road, off, h)),
+            }
+        }
+        let mut best = g;
+        for &(_, _, d) in &per_road {
             if d - y < 1.5 && (d - y).abs() < (best - y).abs() {
                 best = d;
             }
@@ -283,7 +295,7 @@ impl World2d {
         let list = c.deck_grid.get(&bucket(p))?;
         let mut best: Option<(f32, Vec2)> = None;
         for &i in list {
-            let (a, b, ha, hb, half) = c.decks[i as usize];
+            let (a, b, ha, hb, half, _) = c.decks[i as usize];
             let ab = b - a;
             let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
             let off = (a + ab * t).distance(p);
@@ -431,7 +443,7 @@ fn handle_requests(
                         }
                     }
                 }
-                for d in decks.iter().zip(&map.roads).filter_map(|(d, r)| d.as_ref().map(|d| (d, r.width * 0.5))) {
+                for (ri, d) in decks.iter().zip(&map.roads).enumerate().filter_map(|(ri, (d, r))| d.as_ref().map(|d| (ri, (d, r.width * 0.5)))) {
                     let (deck, half) = d;
                     for k in 0..deck.pts.len().saturating_sub(1) {
                         if !(deck.raised[k] || deck.raised[k + 1]) {
@@ -439,7 +451,7 @@ fn handle_requests(
                         }
                         let (a, b) = (deck.pts[k], deck.pts[k + 1]);
                         let i = cell.decks.len() as u32;
-                        cell.decks.push((a, b, deck.h[k], deck.h[k + 1], half));
+                        cell.decks.push((a, b, deck.h[k], deck.h[k + 1], half, ri as u32));
                         let (c0, c1) = (bucket(a.min(b) - Vec2::splat(half + 1.0)), bucket(a.max(b) + Vec2::splat(half + 1.0)));
                         for bx in c0.0..=c1.0 {
                             for bz in c0.1..=c1.1 {
@@ -627,7 +639,7 @@ pub fn check_map(json: String, lat: f64, lon: f64) -> String {
 
 /// For tests: at `n` points from (x0, z0) to (x1, z1) in meters from lat/lon, the ground height
 /// after bridge cuts, then (n more values) the highest road drawn above the ground there, or the
-/// ground. Uses the terrain set just before.
+/// ground, then (n more) the lowest such raised road, or NaN. Uses the terrain set just before.
 #[wasm_bindgen]
 pub fn probe_ground(json: String, lat: f64, lon: f64, x0: f32, z0: f32, x1: f32, z1: f32, n: u32) -> Vec<f32> {
     let Ok(map) = osm::parse(&json, lat, lon) else { return Vec::new() };
@@ -638,21 +650,27 @@ pub fn probe_ground(json: String, lat: f64, lon: f64, x0: f32, z0: f32, x1: f32,
     let (a, b) = (Vec2::new(x0, z0), Vec2::new(x1, z1));
     let pts: Vec<Vec2> = (0..n).map(|k| a.lerp(b, k as f32 / (n.max(2) - 1) as f32)).collect();
     let mut out: Vec<f32> = pts.iter().map(|p| t.height(*p)).collect();
-    out.extend(pts.iter().map(|&p| {
-            let mut y = t.height(p);
-            for (d, r) in decks.iter().zip(&map.roads) {
-                let Some(d) = d else { continue };
-                for i in 0..d.pts.len().saturating_sub(1) {
-                    let (u, v) = (d.pts[i], d.pts[i + 1]);
-                    let uv = v - u;
-                    let f = ((p - u).dot(uv) / uv.length_squared().max(1e-6)).clamp(0.0, 1.0);
-                    if (u + uv * f).distance(p) <= r.width * 0.5 && (d.raised[i] || d.raised[i + 1]) {
-                        y = y.max(d.h[i] + (d.h[i + 1] - d.h[i]) * f);
-                    }
+    let roads_at = |p: Vec2| {
+        let mut ys = Vec::new();
+        // One height per road, from its piece nearest p.
+        for (d, r) in decks.iter().zip(&map.roads) {
+            let Some(d) = d else { continue };
+            let mut best: Option<(f32, f32)> = None;
+            for i in 0..d.pts.len().saturating_sub(1) {
+                let (u, v) = (d.pts[i], d.pts[i + 1]);
+                let uv = v - u;
+                let f = ((p - u).dot(uv) / uv.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                let off = (u + uv * f).distance(p);
+                if off <= r.width * 0.5 && (d.raised[i] || d.raised[i + 1]) && best.is_none_or(|(o, _)| off < o) {
+                    best = Some((off, d.h[i] + (d.h[i + 1] - d.h[i]) * f));
                 }
             }
-            y
-    }));
+            ys.extend(best.map(|b| b.1));
+        }
+        ys
+    };
+    out.extend(pts.iter().map(|&p| roads_at(p).into_iter().fold(t.height(p), f32::max)));
+    out.extend(pts.iter().map(|&p| roads_at(p).into_iter().fold(f32::NAN, f32::min)));
     out
 }
 

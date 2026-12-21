@@ -39,6 +39,11 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
    open dataset (Terrarium PNGs, worldwide, no key): about 5-10 m detail in the US, about 30 m in
    most other places. If the tiles can't be reached (for example inside the Claude preview), the
    area loads flat.
+   Where roads cross without meeting, their `layer` tags set which goes over which (an untagged
+   bridge counts as layer 1, an untagged tunnel as -1). Each higher layer is kept at least 5.8 m
+   above the next lower layer crossing there: 4.9 m (16 ft) of clearance, the usual US minimum for
+   highway overpasses, which clears a 4.1 m (13 ft 6 in) semi truck, plus a 0.9 m deck. A road on
+   the ground underneath dips; a bridge above is raised by half of what's missing.
    Elevation data often shows an overpass as a hill. Bridge roads (`bridge=*`) keep that height
    as their deck (or span straight between their ends over a dip), and the ground is cut down
    along roads that cross under a bridge, so they pass beneath it. Other roads over the cut

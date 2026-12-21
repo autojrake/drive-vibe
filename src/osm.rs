@@ -112,6 +112,9 @@ pub struct Road {
     pub oneway: bool,
     /// Tagged as a bridge: drawn at deck height, not on the ground.
     pub bridge: bool,
+    /// Vertical order where roads cross: the `layer` tag, or 1 for an untagged bridge, -1 for an
+    /// untagged tunnel, else 0.
+    pub layer: i8,
     pub pts: Vec<Vec2>,
     pub node_ids: Vec<i64>,
 }
@@ -325,7 +328,12 @@ pub fn parse(json: &str, lat0: f64, lon0: f64) -> Result<MapData, String> {
                         *node_use.entry(*id).or_insert(0) += 1;
                     }
                     let bridge = tag("bridge").is_some_and(|b| b != "no");
-                    roads.push(Road { class, width, oneway, bridge, pts, node_ids: ids.clone() });
+                    let tunnel = tag("tunnel").is_some_and(|t| t != "no");
+                    let layer = tag("layer")
+                        .and_then(|l| l.trim().parse::<f32>().ok())
+                        .map(|l| l.round().clamp(-5.0, 5.0) as i8)
+                        .unwrap_or(if bridge { 1 } else if tunnel { -1 } else { 0 });
+                    roads.push(Road { class, width, oneway, bridge, layer, pts, node_ids: ids.clone() });
                 } else if tag("building").is_some_and(|b| b != "no")
                     || tag("building:part").is_some_and(|b| b != "no")
                 {
