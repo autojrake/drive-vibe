@@ -288,7 +288,8 @@ impl World2d {
             let ab = b - a;
             let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
             let off = (a + ab * t).distance(p);
-            if off > half + 0.5 {
+            // A little wider than the road, so a wheel over the edge still rides on it.
+            if off > half + 1.0 {
                 continue;
             }
             let h = ha + (hb - ha) * t;
@@ -529,9 +530,18 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
         },
         ChaseCam,
     ));
+    // Sun, with shadows over the nearest stretch around the camera (one cascade: all WebGL2 allows).
     commands.spawn((
-        DirectionalLight { illuminance: 9_000.0, shadows_enabled: false, ..default() },
+        DirectionalLight { illuminance: 9_000.0, shadows_enabled: true, ..default() },
         Transform::default().looking_at(Vec3::new(-0.45, -1.0, -0.3), Vec3::Y),
+        bevy::pbr::CascadeShadowConfigBuilder {
+            num_cascades: 1,
+            minimum_distance: 0.1,
+            maximum_distance: 140.0,
+            first_cascade_far_bound: 140.0,
+            overlap_proportion: 0.2,
+        }
+        .build(),
     ));
 
     // Ground.
@@ -834,8 +844,9 @@ fn drive_car(
     let k = (10.0 * dt).min(1.0);
     car.pitch += (pitch.clamp(-0.6, 0.6) - car.pitch) * k;
     car.roll += (roll.clamp(-0.4, 0.4) - car.roll) * k;
-    // Follow the surface closely but not instantly; jump straight there after a big change.
-    t.translation.y = if (gy - y0).abs() > 3.0 { gy } else { y0 + (gy - y0) * (25.0 * dt).min(1.0) };
+    // Never sink below the surface: step straight up onto it (a bridge end, a ramp). Ease down,
+    // unless it's a big drop.
+    t.translation.y = if gy >= y0 || y0 - gy > 3.0 { gy } else { y0 + (gy - y0) * (25.0 * dt).min(1.0) };
     t.rotation = Quat::from_rotation_y(car.heading) * Quat::from_rotation_x(car.pitch) * Quat::from_rotation_z(car.roll);
 
     for (w, mut wt) in &mut wheels {

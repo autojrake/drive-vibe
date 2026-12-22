@@ -48,7 +48,9 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
    Then, across the whole road network, roads meet their neighbours at the same height and no
    grade is steeper than 10%: a sharp rise gets an even ramp, and a dip is bridged. Nothing is
    lowered by this, so roads under bridges keep their room. A car that ends up inside a raised
-   road (less than half a layer's gap below its top) is put on top of it.
+   road (less than half a layer's gap below its top) is put on top of it, and the ground is kept
+   below every bridge deck (from level at the ends to 1.2 m under it 12 m in). The sun casts
+   shadows within about 140 m of the camera.
    A bridge deck runs straight from one end of the bridge to the other (level or an even ramp),
    whatever the ground underneath does; it only rises in a smooth hump where it needs room over a
    road below. Elevation data often shows an overpass as a hill, so the ground is cut down

@@ -562,14 +562,39 @@ fn grade_limit(map: &MapData, decks: Vec<Option<Deck>>, cut: &Terrain) -> Vec<Op
 pub fn shape(map: &MapData, terrain: &mut Option<Terrain>) -> (Vec<Option<Deck>>, usize) {
     let (mut decks, runs) = decks(map, terrain.as_ref());
     let Some(t) = terrain.as_mut() else { return (decks, 0) };
+    let orig = t.clone();
     let mut count = 0;
+    let mut under = vec![false; map.roads.len()];
     if !map.roads.iter().all(|r| r.layer == map.roads[0].layer) {
-        let orig = t.clone();
-        let (n, under) = carve(map, &mut decks, &runs, t);
+        let (n, u) = carve(map, &mut decks, &runs, t);
         count = n;
-        if n > 0 {
-            keep_heights(map, &mut decks, &under, &orig, t);
-        }
+        under = u;
+    }
+    if clear_under_decks(map, &decks, t) || count > 0 {
+        keep_heights(map, &mut decks, &under, &orig, t);
     }
     (grade_limit(map, decks, t), count)
+}
+
+/// Keeps the ground below every bridge deck (at least the deck's thickness plus a little), so
+/// hills in the elevation data can't poke up through a bridge. At the bridge's ends the deck
+/// meets the ground, so the gap grows from nothing there to full over the first 12 m.
+/// Returns whether any bridge was found.
+fn clear_under_decks(map: &MapData, decks: &[Option<Deck>], t: &mut Terrain) -> bool {
+    let mut any = false;
+    for (d, r) in decks.iter().zip(&map.roads) {
+        let Some(d) = d.as_ref().filter(|d| d.bridge) else { continue };
+        any = true;
+        let len = *d.s.last().unwrap();
+        let gap = |i: usize| {
+            let cs = if d.rev { d.s0 + (len - d.s[i]) } else { d.s0 + d.s[i] };
+            let end = cs.min(d.chain_len - cs).max(0.0);
+            d.h[i] - (DECK_DEPTH + 0.3) * (end / 12.0).min(1.0)
+        };
+        let half = r.width * 0.5;
+        for i in 0..d.pts.len().saturating_sub(1) {
+            t.lower_along(d.pts[i], d.pts[i + 1], gap(i), gap(i + 1), half + 1.0, half + 6.0);
+        }
+    }
+    any
 }
