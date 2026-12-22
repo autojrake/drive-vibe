@@ -33,17 +33,6 @@ pub struct Deck {
 }
 
 impl Deck {
-    /// Whether the road is above the ground at a distance along the way.
-    pub fn raised_at(&self, s: f32) -> bool {
-        if self.bridge {
-            return true;
-        }
-        let k = self.s.partition_point(|&v| v <= s);
-        let a = k.saturating_sub(1).min(self.s.len() - 1);
-        let b = k.min(self.s.len() - 1);
-        self.raised[a] || self.raised[b]
-    }
-
     /// Deck height at a distance along the way.
     pub fn at_s(&self, s: f32) -> f32 {
         let n = self.s.len();
@@ -167,8 +156,28 @@ pub fn decks(map: &MapData, terrain: Option<&Terrain>) -> (Vec<Option<Deck>>, Ve
         let n = pts.len();
         let total = s[n - 1];
         // Straight from one end of the run to the other: level, or an even ramp. The ground under
-        // the bridge doesn't change it.
-        let (h0, h1) = (t.height(pts[0]), t.height(pts[n - 1]));
+        // the bridge doesn't change it. An end only has a known height where another road meets
+        // it; a bridge cut off at the edge of the loaded data ends in mid-air, so that end takes
+        // the other end's height, and with neither known the bridge sits one layer up from the
+        // lowest ground under it.
+        let (first, last) = (run[0], run[run.len() - 1]);
+        let end_node = |(ri, rev): (usize, bool), start: bool| {
+            let ids = &map.roads[ri].node_ids;
+            if start != rev { ids.first().copied() } else { ids.last().copied() }
+        };
+        let known = |id: Option<i64>| id.and_then(|id| map.node_use.get(&id)).copied().unwrap_or(0) > 1;
+        let (k0, k1) = (known(end_node(first, true)), known(end_node(last, false)));
+        let (g0, g1) = (t.height(pts[0]), t.height(pts[n - 1]));
+        let (h0, h1) = match (k0, k1) {
+            (true, true) => (g0, g1),
+            (true, false) => (g0, g0),
+            (false, true) => (g1, g1),
+            (false, false) => {
+                let low = pts.iter().map(|p| t.height(*p)).fold(f32::MAX, f32::min);
+                let up = low + LAYER_GAP * f32::from(map.roads[first.0].layer.max(1));
+                (up, up)
+            }
+        };
         let h: Vec<f32> = s.iter().map(|&sv| if total > 0.0 { h0 + (h1 - h0) * sv / total } else { h0 }).collect();
         for (&(ri, rev), &st) in run.iter().zip(&starts) {
             let own = densify(&map.roads[ri].pts, 4.0);
@@ -490,9 +499,19 @@ fn grade_limit(map: &MapData, decks: Vec<Option<Deck>>, cut: &Terrain) -> Vec<Op
     let mut dense: Vec<Vec<Vec2>> = Vec::new();
     for (ri, r) in map.roads.iter().enumerate() {
         let (pts, at) = dense_nodes(&r.pts);
+        // A road is drawn level across its width, so it has to clear the highest ground anywhere
+        // across it (on a hill crest the middle is higher than the edges).
+        let half = r.width * 0.5;
+        let across = |i: usize| {
+            let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(pts.len() - 1)]);
+            let d = (b - a).normalize_or_zero();
+            let n = Vec2::new(-d.y, d.x) * half;
+            [-1.0f32, -0.5, 0.0, 0.5, 1.0].iter().map(|k| cut.height(pts[i] + n * *k)).fold(f32::MIN, f32::max)
+        };
         let own: Vec<f32> = match &decks[ri] {
-            Some(d) if d.h.len() == pts.len() => d.h.clone(),
-            _ => pts.iter().map(|p| cut.height(*p)).collect(),
+            Some(d) if d.h.len() == pts.len() && d.bridge => d.h.clone(),
+            Some(d) if d.h.len() == pts.len() => d.h.iter().enumerate().map(|(i, h)| h.max(across(i))).collect(),
+            _ => (0..pts.len()).map(across).collect(),
         };
         let mut v: Vec<usize> = Vec::with_capacity(pts.len());
         let mut node_at: HashMap<usize, i64> = HashMap::new();

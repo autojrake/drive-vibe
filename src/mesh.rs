@@ -71,7 +71,7 @@ impl MeshBuf {
 }
 
 /// Height of a road class above the ground: higher classes sit slightly higher to avoid flicker.
-fn road_lift(class: RoadClass, terrain: bool) -> f32 {
+pub fn road_lift(class: RoadClass, terrain: bool) -> f32 {
     (if terrain { 0.22 } else { 0.03 }) + class.rank() as f32 * 0.012
 }
 
@@ -177,8 +177,9 @@ pub fn build(map: &MapData, terrain: Option<&Terrain>, decks: &[Option<Deck>], l
         let col = r.class.color();
         let half = r.width * 0.5;
         // Height of the road surface at a point, `s` meters along the way.
-        // (Bridges, and roads kept above a cut, have their own heights; others follow the ground.)
-        let raised = |s: f32| deck.filter(|d| d.raised_at(s));
+        // With terrain every road has its own heights, level across its width; flat maps follow
+        // the (flat) ground.
+        let raised = |_s: f32| deck;
         let surface = |p: Vec2, s: f32| raised(s).map_or_else(|| ground(p), |d| d.at_s(s));
         let pts = densify(&r.pts, step);
         let mut along = Vec::with_capacity(pts.len());
@@ -200,12 +201,18 @@ pub fn build(map: &MapData, terrain: Option<&Terrain>, decks: &[Option<Deck>], l
             if let Some(d) = raised(s0).or(raised(s1)) {
                 // Flat across, with a slab edge below it (deeper on a road kept above a cut).
                 let (y0, y1) = (d.at_s(s0) + lift, d.at_s(s1) + lift);
-                // Bridges get a slab edge; other raised roads a wall down into the ground.
+                // Bridges get a slab edge; other roads a wall down into the ground where they stand
+                // above it (on a slope, or a stretch raised to keep the grade).
                 let foot = |p: Vec2, y: f32| if d.bridge { y - 0.9 } else { (ground(p) - 0.3).min(y - 0.3) };
                 let v = |p: Vec2, y: f32| Vec3::new(p.x, y, p.y);
                 roads.quad(v(l0, y0), v(r0, y0), v(l1, y1), v(r1, y1), col);
-                roads.quad(v(l0, y0), v(l0, foot(l0, y0)), v(l1, y1), v(l1, foot(l1, y1)), side);
-                roads.quad(v(r0, foot(r0, y0)), v(r0, y0), v(r1, foot(r1, y1)), v(r1, y1), side);
+                let shows = |p: Vec2, y: f32| d.bridge || y - ground(p) > lift + 0.08;
+                if shows(l0, y0) || shows(l1, y1) {
+                    roads.quad(v(l0, y0), v(l0, foot(l0, y0)), v(l1, y1), v(l1, foot(l1, y1)), side);
+                }
+                if shows(r0, y0) || shows(r1, y1) {
+                    roads.quad(v(r0, foot(r0, y0)), v(r0, y0), v(r1, foot(r1, y1)), v(r1, y1), side);
+                }
             } else {
                 let at = |p: Vec2| Vec3::new(p.x, ground(p) + lift, p.y);
                 roads.quad(at(l0), at(r0), at(l1), at(r1), col);

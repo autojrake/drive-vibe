@@ -105,7 +105,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 <div id="loader">
   <div>
     <h1>Drive Vibe</h1>
-    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v18</span></p>
+    <p>Real streets from OpenStreetMap, built in Bevy. <span class="ver">v19</span></p>
     <div id="prog"><div id="progbar"></div></div>
     <div id="progtxt">Loading the game…</div>
   </div>
@@ -128,7 +128,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
       <button class="btn" id="samplebtn" type="button">Home map</button>
       <button class="btn" id="srvbtn" type="button" aria-expanded="false" aria-controls="srvpanel">Servers</button>
       <button class="btn" id="hidebtn" type="button" aria-expanded="true">Hide</button>
-      <span class="ver" title="Drive Vibe version">v18</span>
+      <span class="ver" title="Drive Vibe version">v19</span>
       <input id="file" type="file" accept=".osm,.xml,.json,application/json,text/xml" hidden>
     </div>
     <fieldset id="srvpanel" hidden>
@@ -170,7 +170,7 @@ body.touch #hud{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 20px)}
 </div>
 
 <script type="module">
-import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=18";
+import init, { run_game, load_map, load_map_at, begin_world, add_cell, remove_cell, set_terrain, clear_terrain, set_touch, reset_car, toggle_camera } from "./drive_vibe.js?v=19";
 
 const $ = (id) => document.getElementById(id);
 const msg = (html) => { $("msg").innerHTML = html; };
@@ -855,7 +855,7 @@ let bundled;
 async function bundledSample() {
   if (bundled !== undefined) return bundled;
   try {
-    const res = await fetch("./sample.json?v=18");
+    const res = await fetch("./sample.json?v=19");
     if (!res.ok) throw 0;
     const text = await res.text();
     const head = JSON.parse(text.slice(0, text.indexOf(',"elements"')) + "}");
@@ -863,7 +863,7 @@ async function bundledSample() {
     const tr = head.terrain;
     if (tr) {
       try {
-        const r = await fetch("./" + tr.file + "?v=18");
+        const r = await fetch("./" + tr.file + "?v=19");
         if (!r.ok) throw 0;
         const bin = atob((await r.json()).data);
         const bytes = new Uint8Array(bin.length);
@@ -906,7 +906,7 @@ async function boot() {
     return;
   }
   try {
-    const res = await fetch("./drive_vibe_bg.wasm?v=18");
+    const res = await fetch("./drive_vibe_bg.wasm?v=19");
     if (!res.ok) throw new Error(`game file answered ${res.status}`);
     const total = +res.headers.get("content-length") || 0;
     const reader = res.body.getReader(); const parts = []; let got = 0;

@@ -50,7 +50,11 @@ revenue share) compiled to WebAssembly, rendering through WebGL2.
    lowered by this, so roads under bridges keep their room. A car that ends up inside a raised
    road (less than half a layer's gap below its top) is put on top of it, and the ground is kept
    below every bridge deck (from level at the ends to 1.2 m under it 12 m in). The sun casts
-   shadows within about 140 m of the camera.
+   shadows within about 70 m of the camera. Roads are drawn level across their width, high enough
+   to clear the ground anywhere across them, with a wall down to the ground where they stand
+   above it; the car rides on the drawn road surface. A bridge end with no road meeting it (cut
+   off at the edge of the loaded map data) takes the other end's height, or, with neither end
+   known, sits one layer up from the lowest ground under it.
    A bridge deck runs straight from one end of the bridge to the other (level or an even ramp),
    whatever the ground underneath does; it only rises in a smooth hump where it needs room over a
    road below. Elevation data often shows an overpass as a hill, so the ground is cut down
@@ -67,6 +71,9 @@ Map data © OpenStreetMap contributors, ODbL. Elevation: USGS 3DEP for the home 
 A round mini map in the top right shows the roads within about 220 m, with N, E, S and W on its
 rim. It turns with the car (heading up); tap it to switch to north up. The choice is saved in the
 browser.
+
+A test renderer (`drive_vibe::headless::shot`, native builds only) renders the game to a PNG
+without a window, using any GPU or a software renderer such as Mesa's lavapipe.
 
 ## Build
 ```

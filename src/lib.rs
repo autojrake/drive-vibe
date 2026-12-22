@@ -165,24 +165,98 @@ fn drive_roads_reset() {}
 
 #[wasm_bindgen]
 pub fn run_game() {
-    App::new()
-        .insert_resource(ClearColor(Color::srgb(0.62, 0.76, 0.90)))
-        .insert_resource(AmbientLight { color: Color::WHITE, brightness: 650.0, ..default() })
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Drive Vibe".into(),
-                canvas: Some("#game".into()),
-                fit_canvas_to_parent: true,
-                prevent_default_event_handling: false,
-                ..default()
-            }),
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "Drive Vibe".into(),
+            canvas: Some("#game".into()),
+            fit_canvas_to_parent: true,
+            prevent_default_event_handling: false,
             ..default()
-        }))
+        }),
+        ..default()
+    }));
+    add_game(&mut app);
+    app.run();
+}
+
+/// The game's resources and systems, shared by the browser build and the test renderer.
+fn add_game(app: &mut App) {
+    app.insert_resource(ClearColor(Color::srgb(0.62, 0.76, 0.90)))
+        .insert_resource(AmbientLight { color: Color::WHITE, brightness: 260.0, ..default() })
+        .insert_resource(bevy::pbr::DirectionalLightShadowMap { size: 2048 })
         .init_resource::<World2d>()
         .init_resource::<CamMode>()
         .add_systems(Startup, setup)
-        .add_systems(Update, (handle_requests, ui_commands, drive_car, follow_camera, report_cell).chain())
-        .run();
+        .add_systems(Update, (handle_requests, ui_commands, drive_car, follow_camera, report_cell).chain());
+}
+
+/// Renders the game without a window to a PNG, for checking how it looks on a machine with no
+/// browser graphics (uses whatever GPU or software renderer is installed). Not in the web build.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod headless {
+    use super::*;
+    use bevy::render::camera::RenderTarget;
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+    use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+
+    #[derive(Resource)]
+    struct Target(Handle<Image>);
+
+    /// `start`: car start (lat, lon, compass heading). `cam`: 0 chase, 1 bonnet, 2 high.
+    /// `drive`: seconds of full throttle before the picture.
+    pub fn shot(
+        json: String,
+        lat: f64,
+        lon: f64,
+        start: Option<(f64, f64, f32)>,
+        heights: Option<(Vec<f32>, usize, usize, f64, f64, f64, f64)>,
+        cam: u8,
+        frames: u32,
+        out: String,
+    ) {
+        begin_world(lat, lon, 1.0e6);
+        if let Some((a, b, h)) = start {
+            set_start(a, b, h);
+        }
+        if let Some((heights, w, h, south, west, north, east)) = heights {
+            *PENDING_TERRAIN.lock().unwrap() = Some(terrain::TerrainData { heights, w, h, south, west, north, east });
+        }
+        add_cell(0, 0, json);
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .build()
+                .disable::<bevy::winit::WinitPlugin>()
+                .set(WindowPlugin { primary_window: None, exit_condition: bevy::window::ExitCondition::DontExit, close_when_requested: false, ..default() }),
+        );
+        add_game(&mut app);
+        app.insert_resource(CamMode(cam));
+        let size = Extent3d { width: 1280, height: 720, depth_or_array_layers: 1 };
+        let mut image = Image::new_fill(size, TextureDimension::D2, &[0, 0, 0, 255], TextureFormat::Rgba8UnormSrgb, bevy::asset::RenderAssetUsages::default());
+        image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC | TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT;
+        let handle = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+        app.insert_resource(Target(handle.clone()));
+        app.add_systems(PostStartup, |t: Res<Target>, mut cams: Query<&mut Camera, With<ChaseCam>>| {
+            for mut c in &mut cams {
+                c.target = RenderTarget::Image(t.0.clone().into());
+            }
+        });
+        while app.plugins_state() == bevy::app::PluginsState::Adding {
+            bevy::tasks::tick_global_task_pools_on_main_thread();
+        }
+        app.finish();
+        app.cleanup();
+        for _ in 0..frames {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        app.world_mut().spawn(Screenshot::image(handle)).observe(save_to_disk(out));
+        for _ in 0..20 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    }
 }
 
 #[derive(Component)]
@@ -218,9 +292,9 @@ struct CellData {
     building_grid: HashMap<(i32, i32), Vec<u32>>,
     roads: Vec<(Vec2, Vec2, f32)>,
     road_grid: HashMap<(i32, i32), Vec<u32>>,
-    /// Raised road pieces (bridges, roads above a cut): ends, heights at the ends, half width,
-    /// and which road they belong to.
-    decks: Vec<(Vec2, Vec2, f32, f32, f32, u32)>,
+    /// Road surface pieces (every road, with terrain): ends, surface heights at the ends, half
+    /// width, which road they belong to, and whether it's a bridge.
+    decks: Vec<(Vec2, Vec2, f32, f32, f32, u32, bool)>,
     deck_grid: HashMap<(i32, i32), Vec<u32>>,
     terrain: Option<terrain::Terrain>,
 }
@@ -284,7 +358,7 @@ impl World2d {
         // would give slightly different heights, which made the car jitter on slopes).
         let mut per_road: Vec<(u32, f32, f32)> = Vec::new();
         for &i in list {
-            let (a, b, ha, hb, half, road) = c.decks[i as usize];
+            let (a, b, ha, hb, half, road, _) = c.decks[i as usize];
             let ab = b - a;
             let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
             let off = (a + ab * t).distance(p);
@@ -299,13 +373,27 @@ impl World2d {
                 None => per_road.push((road, off, h)),
             }
         }
-        let mut best = g;
-        for &(_, _, d) in &per_road {
-            if d - y < bridge::LAYER_GAP * 0.5 && (d - y).abs() < (best - y).abs() {
-                best = d;
-            }
-        }
-        best
+        // On a road: the highest road surface that isn't more than half a layer's gap above the
+        // car (so a car inside a bridge or a raised road is put on top, while a car on the road
+        // under a bridge stays under it). Off the roads: the ground.
+        per_road
+            .iter()
+            .map(|e| e.2)
+            .filter(|&d| d - y < bridge::LAYER_GAP * 0.5)
+            .fold(None, |m: Option<f32>, d| Some(m.map_or(d, |m| m.max(d))))
+            .unwrap_or(g)
+    }
+    /// Whether p is inside a raised road's wall (not a bridge, which can be driven under) that
+    /// stands too high above the car to drive onto.
+    fn in_wall(&self, p: Vec2, y: f32) -> bool {
+        let Some(c) = self.cell_at(p) else { return false };
+        let Some(list) = c.deck_grid.get(&bucket(p)) else { return false };
+        list.iter().any(|&i| {
+            let (a, b, ha, hb, half, _, is_bridge) = c.decks[i as usize];
+            let ab = b - a;
+            let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            !is_bridge && (a + ab * t).distance(p) <= half && ha + (hb - ha) * t - y >= bridge::LAYER_GAP * 0.5
+        })
     }
     /// Direction of the raised road (bridge or road above a cut) the car is on, if any.
     fn deck_dir(&self, p: Vec2, y: f32) -> Option<Vec2> {
@@ -313,7 +401,7 @@ impl World2d {
         let list = c.deck_grid.get(&bucket(p))?;
         let mut best: Option<(f32, Vec2)> = None;
         for &i in list {
-            let (a, b, ha, hb, half, _) = c.decks[i as usize];
+            let (a, b, ha, hb, half, _, _) = c.decks[i as usize];
             let ab = b - a;
             let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
             let off = (a + ab * t).distance(p);
@@ -463,15 +551,15 @@ fn handle_requests(
                         }
                     }
                 }
-                for (ri, d) in decks.iter().zip(&map.roads).enumerate().filter_map(|(ri, (d, r))| d.as_ref().map(|d| (ri, (d, r.width * 0.5)))) {
-                    let (deck, half) = d;
+                for (ri, d) in decks.iter().zip(&map.roads).enumerate().filter_map(|(ri, (d, r))| d.as_ref().map(|d| (ri, (d, r)))) {
+                    let (deck, road) = d;
+                    let half = road.width * 0.5;
+                    // The car rides on the drawn surface, which sits a little above the road's height.
+                    let lift = mesh::road_lift(road.class, true) + if deck.bridge { 0.05 } else { 0.0 };
                     for k in 0..deck.pts.len().saturating_sub(1) {
-                        if !(deck.raised[k] || deck.raised[k + 1]) {
-                            continue;
-                        }
                         let (a, b) = (deck.pts[k], deck.pts[k + 1]);
                         let i = cell.decks.len() as u32;
-                        cell.decks.push((a, b, deck.h[k], deck.h[k + 1], half, ri as u32));
+                        cell.decks.push((a, b, deck.h[k] + lift, deck.h[k + 1] + lift, half, ri as u32, deck.bridge));
                         let (c0, c1) = (bucket(a.min(b) - Vec2::splat(half + 1.0)), bucket(a.max(b) + Vec2::splat(half + 1.0)));
                         for bx in c0.0..=c1.0 {
                             for bz in c0.1..=c1.1 {
@@ -532,13 +620,13 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
     ));
     // Sun, with shadows over the nearest stretch around the camera (one cascade: all WebGL2 allows).
     commands.spawn((
-        DirectionalLight { illuminance: 9_000.0, shadows_enabled: true, ..default() },
-        Transform::default().looking_at(Vec3::new(-0.45, -1.0, -0.3), Vec3::Y),
+        DirectionalLight { illuminance: 5_000.0, shadows_enabled: true, shadow_normal_bias: 1.2, shadow_depth_bias: 0.05, ..default() },
+        Transform::default().looking_at(Vec3::new(-0.55, -0.7, -0.45), Vec3::Y),
         bevy::pbr::CascadeShadowConfigBuilder {
             num_cascades: 1,
             minimum_distance: 0.1,
-            maximum_distance: 140.0,
-            first_cascade_far_bound: 140.0,
+            maximum_distance: 70.0,
+            first_cascade_far_bound: 70.0,
             overlap_proportion: 0.2,
         }
         .build(),
@@ -804,7 +892,10 @@ fn drive_car(
     let blocked = |q: Vec2| {
         world2d.loaded() && {
             let lead = lead_of(q);
-            world2d.inside_building(q) || world2d.inside_building(lead) || world2d.cell_at(lead).is_none()
+            world2d.inside_building(q)
+                || world2d.inside_building(lead)
+                || world2d.cell_at(lead).is_none()
+                || world2d.in_wall(lead, t.translation.y)
         }
     };
     // Rails: on a bridge, or a road kept above a cut, the car can't drive off the side.
